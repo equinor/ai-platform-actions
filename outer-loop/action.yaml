@@ -22,11 +22,53 @@ inputs:
   # --- MLFlow backend ---
   mlflow-url:
     description: |
-      MLFlow backend URL or AzureML tracking URI.
+      MLFlow backend URL or AzureML tracking URI. Required for every command except
+      evaluate gate with evidence-source: evidently.
       Accepts an https:// proxy URL (e.g. https://mlflow-proxy.cluster.aurora.equinor.com)
       or an azureml:// tracking URI from an AzureML workspace
       (e.g. azureml://swedencentral.api.azureml.ms/mlflow/v1.0/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<ws>).
-    required: true
+    required: false
+
+  # --- Evidently backend (evaluate gate) ---
+  evidence-source:
+    description: |
+      Where evaluate gate reads evidence: mlflow (default) or evidently.
+    required: false
+  evidently-url:
+    description: |
+      Evidently UI base URL. https:// (e.g. the Entra-protected gateway), or http:// to an
+      in-cluster *.svc.cluster.local service.
+    required: false
+  evidently-project:
+    description: "Evidently project UUID that holds the reports"
+    required: false
+  evidently-token:
+    description: |
+      Authenticated JWT sent as 'Authorization: Bearer' to the Evidently gateway.
+      Required unless evidently-url is an in-cluster service. Mask it before passing it in.
+    required: false
+  report-tag:
+    description: |
+      Evidently report tag to gate on (e.g. demo-performance). The newest report with
+      this tag is used; run-id / child-run-name narrow the match to the aip.job.root /
+      aip.job.node report metadata.
+    required: false
+  expected-tags:
+    description: |
+      Newline-separated key=value pairs that must equal the selected report's metadata,
+      e.g. aip.model.name=my-model. A mismatch gives insufficient-evidence.
+    required: false
+  gate-on:
+    description: |
+      thresholds (default): apply thresholds-file to the report's metrics.
+      tests: use the report's Evidently test outcomes (FAIL -> fail, WARNING -> warning).
+    required: false
+  fail-on:
+    description: |
+      fail (default): exit 1 when the gate result is fail.
+      error: exit 0 on fail, so a rejection is a normal outcome; missing or untrusted
+      evidence still exits 2.
+    required: false
 
   # --- Experiment / Run targeting ---
   experiment-name:
@@ -62,6 +104,8 @@ inputs:
         accuracy: {min: 0.85}
         f1_score: {min: 0.80}
         loss: {max: 0.15}
+      With evidence-source: evidently the file may also use the v2 layout with
+      comparative rules (beat, max_regression); see outer-loop-config.md.
     required: false
   ranking-criteria-file:
     description: |
@@ -117,9 +161,19 @@ inputs:
 
 outputs:
   result:
-    description: "Pass/fail result for gate evaluation, or action recommendation for policy"
+    description: |
+      evaluate gate: pass | fail (MLflow); pass | warning | fail | insufficient-evidence (Evidently).
+      evaluate policy: recommended action.
   resolved-run-id:
-    description: "Run ID actually evaluated by evaluate gate, after child/latest resolution"
+    description: |
+      Run ID actually evaluated by evaluate gate, after child/latest resolution
+      (the Evidently report ID with evidence-source: evidently)
+  report-url:
+    description: "Evidently UI link to the report evaluated by evaluate gate"
+  reasons:
+    description: "JSON list of reason codes behind an Evidently gate result"
+  evidence-tags:
+    description: "JSON object with the metadata of the Evidently report evaluated by evaluate gate"
   best-run-id:
     description: "Run ID of the best candidate (compare candidates)"
   best-run-metrics:
@@ -164,3 +218,11 @@ runs:
     INPUT_DEPLOYMENT_NAME: ${{ inputs.deployment-name }}
     INPUT_MAX_EVIDENCE_AGE_MINUTES: ${{ inputs.max-evidence-age-minutes }}
     INPUT_MIN_SAMPLE_COUNT: ${{ inputs.min-sample-count }}
+    INPUT_EVIDENCE_SOURCE: ${{ inputs.evidence-source }}
+    INPUT_EVIDENTLY_URL: ${{ inputs.evidently-url }}
+    INPUT_EVIDENTLY_PROJECT: ${{ inputs.evidently-project }}
+    INPUT_EVIDENTLY_TOKEN: ${{ inputs.evidently-token }}
+    INPUT_REPORT_TAG: ${{ inputs.report-tag }}
+    INPUT_EXPECTED_TAGS: ${{ inputs.expected-tags }}
+    INPUT_GATE_ON: ${{ inputs.gate-on }}
+    INPUT_FAIL_ON: ${{ inputs.fail-on }}

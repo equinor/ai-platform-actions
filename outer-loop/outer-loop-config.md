@@ -43,8 +43,46 @@ precision:
 ### Behaviour
 
 - All constraints must pass for the gate to output `result: pass`.
-- Any single failure causes the action to exit with code 1 and output `result: fail`.
+- Any single failure causes the action to exit with code 1 and output `result: fail` (exit 0 with `fail-on: error`).
 - The step summary lists every metric with its actual value, constraint, and ✅ / ❌ / ⚠️ status.
+
+### Evidently reports (`evidence-source: evidently`)
+
+The same flat format works against an Evidently report: each key is an Evidently metric type (`MAE`, `RMSE`, `R2Score`, `RowCount`, …) and is read from the candidate series (`regression_name: default`). For comparative rules, use the v2 layout with a `metrics:` mapping:
+
+```yaml
+version: demo-promotion-v2        # optional; shown in the step summary
+min_sample_count: 100                     # optional; insufficient-evidence below this
+on_missing_series: {production: skip}     # optional; first model: no production series yet
+metrics:
+  MAE:
+    beat: persistence                     # candidate must be strictly better than this series
+    max_regression: {series: production, relative: 0.02}
+  RMSE:
+    max_regression: {series: production, absolute: 0.5}
+  R2Score:
+    min: 0.8
+  oil_missing:                            # any rule name; `metric` selects the Evidently metric
+    metric: MissingValueCount
+    labels: {column: oil}
+    value: share
+    max: 0.05
+```
+
+| Key | Description |
+|-----|-------------|
+| `metric` | Evidently metric type. Defaults to the rule name. |
+| `series` | Series (Evidently `regression_name`) of the candidate. Default `default`. |
+| `labels` | Extra metric parameters that must match, e.g. `{column: oil}`. |
+| `value` | Field of a multi-value result, e.g. `share` or `count`. Defaults to `mean` when present. |
+| `min` / `max` | Inclusive bounds, as in the flat format. |
+| `beat` | Series the candidate must strictly beat. |
+| `max_regression` | `{series, relative \| absolute}`: allowed loss against a series. `relative: 0.02` allows 2 % worse. |
+| `direction` | `minimize` or `maximize`. Required for `beat`/`max_regression` except for `MAE`, `RMSE`, `MAPE`, `AbsMaxError` (minimize) and `R2Score` (maximize). |
+| `min_sample_count` | Minimum `sample_count` report metadata (or the dataset `RowCount` metric). |
+| `on_missing_series` | Per series: `skip` the comparison, or `insufficient-evidence` (default) when the series is absent. |
+
+Unknown keys are rejected so that a rule is never silently ignored. Unlike MLflow, a metric that is absent or ambiguous in the report gives `insufficient-evidence` (exit 2), not `fail`.
 
 ---
 

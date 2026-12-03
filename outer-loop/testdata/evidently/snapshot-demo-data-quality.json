@@ -1,0 +1,168 @@
+{
+ "metrics": [
+  {
+   "id": "8b91941d4a4cfaed55c584b8597b91de",
+   "metric_name": "RowCount()",
+   "config": {
+    "type": "evidently:metric_v2:RowCount",
+    "tests": [
+     {
+      "type": "evidently:test_v2:GreaterOrEqualMetricTest",
+      "is_critical": true,
+      "threshold": 10.0
+     }
+    ]
+   },
+   "value": 40.0
+  },
+  {
+   "id": "49ea93e246961735f10a4e3d0a0d1cb6",
+   "metric_name": "MissingValueCount(column=oil)",
+   "config": {
+    "type": "evidently:metric_v2:MissingValueCount",
+    "tests": [
+     {
+      "type": "evidently:test_v2:EqualMetricTest",
+      "is_critical": false,
+      "expected": 0.0
+     }
+    ],
+    "column": "oil"
+   },
+   "value": {
+    "count": 1.0,
+    "share": 0.025
+   }
+  },
+  {
+   "id": "1c941d6b40553a952afaf2b65dd94d91",
+   "metric_name": "DuplicatedRowCount()",
+   "config": {
+    "type": "evidently:metric_v2:DuplicatedRowCount",
+    "tests": [
+     {
+      "type": "evidently:test_v2:LessOrEqualMetricTest",
+      "is_critical": true,
+      "threshold": 0.0
+     }
+    ]
+   },
+   "value": 0.0
+  }
+ ],
+ "tests": [
+  {
+   "id": "ge",
+   "name": "Row count in dataset: Greater or Equal 10.000",
+   "description": "Row count in dataset: Actual value 40.000 >= 10.000",
+   "metric_config": {
+    "metric_id": "8b91941d4a4cfaed55c584b8597b91de",
+    "params": {
+     "type": "evidently:metric_v2:RowCount",
+     "tests": [
+      {
+       "type": "evidently:test_v2:GreaterOrEqualMetricTest",
+       "is_critical": true,
+       "threshold": 10.0
+      }
+     ]
+    }
+   },
+   "test_config": {
+    "type": "evidently:test_v2:GreaterOrEqualMetricTest",
+    "is_critical": true,
+    "alias": null,
+    "label_filters": null,
+    "threshold": 10.0
+   },
+   "status": "SUCCESS",
+   "bound_test": {
+    "type": "evidently:bound_test:SingleValueBoundTest",
+    "test": {
+     "type": "evidently:test_v2:GreaterOrEqualMetricTest",
+     "is_critical": true,
+     "alias": null,
+     "label_filters": null,
+     "threshold": 10.0
+    },
+    "metric_fingerprint": "8b91941d4a4cfaed55c584b8597b91de"
+   }
+  },
+  {
+   "id": "eq",
+   "name": "Column 'oil' missing values: Equal 0.000",
+   "description": "Column 'oil' missing values: Actual value 1.000 , but expected 0.000",
+   "metric_config": {
+    "metric_id": "49ea93e246961735f10a4e3d0a0d1cb6",
+    "params": {
+     "type": "evidently:metric_v2:MissingValueCount",
+     "tests": [
+      {
+       "type": "evidently:test_v2:EqualMetricTest",
+       "is_critical": false,
+       "expected": 0.0
+      }
+     ],
+     "column": "oil"
+    }
+   },
+   "test_config": {
+    "type": "evidently:test_v2:EqualMetricTest",
+    "is_critical": false,
+    "alias": null,
+    "label_filters": null,
+    "expected": 0.0
+   },
+   "status": "WARNING",
+   "bound_test": {
+    "type": "evidently:bound_test:CountBoundTest",
+    "test": {
+     "type": "evidently:test_v2:EqualMetricTest",
+     "is_critical": false,
+     "alias": null,
+     "label_filters": null,
+     "expected": 0.0
+    },
+    "metric_fingerprint": "49ea93e246961735f10a4e3d0a0d1cb6",
+    "is_count": true
+   }
+  },
+  {
+   "id": "le",
+   "name": "Duplicated row count in dataset: Less or Equal 0.000",
+   "description": "Duplicated row count in dataset: Actual value 0.000 >= 0.000",
+   "metric_config": {
+    "metric_id": "1c941d6b40553a952afaf2b65dd94d91",
+    "params": {
+     "type": "evidently:metric_v2:DuplicatedRowCount",
+     "tests": [
+      {
+       "type": "evidently:test_v2:LessOrEqualMetricTest",
+       "is_critical": true,
+       "threshold": 0.0
+      }
+     ]
+    }
+   },
+   "test_config": {
+    "type": "evidently:test_v2:LessOrEqualMetricTest",
+    "is_critical": true,
+    "alias": null,
+    "label_filters": null,
+    "threshold": 0.0
+   },
+   "status": "SUCCESS",
+   "bound_test": {
+    "type": "evidently:bound_test:SingleValueBoundTest",
+    "test": {
+     "type": "evidently:test_v2:LessOrEqualMetricTest",
+     "is_critical": true,
+     "alias": null,
+     "label_filters": null,
+     "threshold": 0.0
+    },
+    "metric_fingerprint": "1c941d6b40553a952afaf2b65dd94d91"
+   }
+  }
+ ]
+}
