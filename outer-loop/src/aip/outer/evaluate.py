@@ -2,18 +2,30 @@
 Evaluate commands for Outer Loop Action.
 
 Verbs:
-  evaluate gate    — compare run metrics against YAML thresholds, output pass/fail
+  evaluate gate    — compare run metrics (MLflow) or an Evidently report against thresholds
+                     or Evidently test outcomes, output the gate result
   evaluate policy  — apply decision policy rules to monitoring signals
 """
 
 import json
 import hashlib
 from datetime import timedelta
+from enum import Enum
 from typing import Annotated, Optional
 
 import typer
 
+from . import evidently_gate as eg
 from .evidence import validate_monitoring_evidence
+from .evidently_backend import (
+    EvidentlyClient,
+    EvidentlyError,
+    evidently_requires_token,
+    parse_metrics,
+    parse_tests,
+    validate_evidently_url,
+    validate_project_id,
+)
 from .util import (
     create_mlflow_client,
     empty_string_to_none,
@@ -50,32 +62,113 @@ POLICY_RULES = (
 # evaluate gate (US1)
 # ---------------------------------------------------------------------------
 
+class EvidenceSource(str, Enum):
+    mlflow = "mlflow"
+    evidently = "evidently"
+
+
+class GateOn(str, Enum):
+    thresholds = "thresholds"
+    tests = "tests"
+
+
+class FailOn(str, Enum):
+    fail = "fail"
+    error = "error"
+
+
 @app.command()
 def gate(
-    mlflow_url: Annotated[str, typer.Option("--mlflow-url")],
-    experiment_name: Annotated[str, typer.Option("--experiment-name")],
-    thresholds_file: Annotated[str, typer.Option("--thresholds-file")],
+    ctx: typer.Context,
+    mlflow_url: Annotated[Optional[str], typer.Option("--mlflow-url", callback=empty_string_to_none)] = None,
+    experiment_name: Annotated[Optional[str], typer.Option("--experiment-name", callback=empty_string_to_none)] = None,
+    thresholds_file: Annotated[Optional[str], typer.Option("--thresholds-file", callback=empty_string_to_none)] = None,
     run_id: Annotated[Optional[str], typer.Option("--run-id", callback=empty_string_to_none)] = None,
     child_run_name: Annotated[Optional[str], typer.Option("--child-run-name", callback=empty_string_to_none)] = None,
     token: Annotated[Optional[str], typer.Option("--token", callback=empty_string_to_none)] = None,
     expires_on: Annotated[Optional[str], typer.Option("--expires-on", callback=empty_string_to_none)] = None,
+    evidence_source: Annotated[EvidenceSource, typer.Option("--evidence-source")] = EvidenceSource.mlflow,
+    evidently_url: Annotated[Optional[str], typer.Option("--evidently-url", callback=empty_string_to_none)] = None,
+    evidently_project: Annotated[Optional[str], typer.Option("--evidently-project", callback=empty_string_to_none)] = None,
+    evidently_token: Annotated[Optional[str], typer.Option("--evidently-token", callback=empty_string_to_none)] = None,
+    report_tag: Annotated[Optional[str], typer.Option("--report-tag", callback=empty_string_to_none)] = None,
+    expected_tags: Annotated[Optional[str], typer.Option("--expected-tags", callback=empty_string_to_none)] = None,
+    gate_on: Annotated[GateOn, typer.Option("--gate-on")] = GateOn.thresholds,
+    fail_on: Annotated[FailOn, typer.Option("--fail-on")] = FailOn.fail,
+    max_evidence_age_minutes: Annotated[int, typer.Option("--max-evidence-age-minutes", min=1)] = 1440,
 ):
     """
     Evaluate whether a training run meets metric thresholds (US1 — Evaluation Gates).
 
-    Reads metric thresholds from a YAML config file, fetches metrics from MLFlow
-    for the specified run (or the latest run in the experiment), and outputs
-    pass/fail plus a Markdown summary table.
+    --evidence-source mlflow (default): reads metric thresholds from a YAML config file,
+    fetches metrics from MLFlow for the specified run (or the latest run in the
+    experiment), and outputs pass/fail plus a Markdown summary table.
 
     When --child-run-name is supplied, --run-id is treated as the parent (pipeline)
     run and the named child job is evaluated instead.  This matches the inner-loop
     'waitfor job' output, which returns the parent run ID.
+
+    --evidence-source evidently: selects the newest Evidently report matching
+    --report-tag and, when given, the aip.job.root (--run-id) and aip.job.node
+    (--child-run-name) metadata; then gates on its metrics (--gate-on thresholds)
+    or its Evidently test outcomes (--gate-on tests). Results are pass, warning,
+    fail or insufficient-evidence. Untrusted or missing evidence exits 2; fail
+    exits 1 unless --fail-on error.
 
     Thresholds YAML format:
       accuracy: {min: 0.85}
       f1_score: {min: 0.80}
       loss: {max: 0.15}
     """
+    if child_run_name and not run_id:
+        typer.echo(
+            "[evaluate gate] ERROR: --child-run-name requires --run-id (the parent run)",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+    if evidence_source == EvidenceSource.evidently:
+        _evidently_gate(
+            thresholds_file=thresholds_file,
+            run_id=run_id,
+            child_run_name=child_run_name,
+            evidently_url=evidently_url,
+            evidently_project=evidently_project,
+            evidently_token=evidently_token,
+            report_tag=report_tag,
+            expected_tags=expected_tags,
+            gate_on=gate_on,
+            fail_on=fail_on,
+            max_evidence_age_minutes=max_evidence_age_minutes,
+            mlflow_only={
+                "--mlflow-url": mlflow_url,
+                "--experiment-name": experiment_name,
+                "--token": token,
+                "--expires-on": expires_on,
+            },
+        )
+        return
+
+    evidently_only = [
+        name for name, value in {
+            "--evidently-url": evidently_url,
+            "--evidently-project": evidently_project,
+            "--evidently-token": evidently_token,
+            "--report-tag": report_tag,
+            "--expected-tags": expected_tags,
+        }.items() if value
+    ]
+    if gate_on == GateOn.tests:
+        evidently_only.append("--gate-on tests")
+    # Compared by name: newer Typer vendors click, so ParameterSource is not importable portably.
+    max_age_source = ctx.get_parameter_source("max_evidence_age_minutes")
+    if getattr(max_age_source, "name", "DEFAULT") != "DEFAULT":
+        evidently_only.append("--max-evidence-age-minutes")
+    if evidently_only:
+        raise typer.BadParameter(
+            f"{', '.join(evidently_only)} require --evidence-source evidently"
+        )
+
     if not mlflow_url:
         typer.echo("[evaluate gate] ERROR: --mlflow-url is required", err=True)
         raise typer.Exit(1)
@@ -84,12 +177,6 @@ def gate(
         raise typer.Exit(1)
     if not thresholds_file:
         typer.echo("[evaluate gate] ERROR: --thresholds-file is required", err=True)
-        raise typer.Exit(1)
-    if child_run_name and not run_id:
-        typer.echo(
-            "[evaluate gate] ERROR: --child-run-name requires --run-id (the parent run)",
-            err=True,
-        )
         raise typer.Exit(1)
 
     typer.echo(f"[evaluate gate] Experiment: {experiment_name}")
@@ -177,9 +264,178 @@ def gate(
         "summary": summary,
     })
 
-    if not passed:
+    if not passed and fail_on == FailOn.fail:
         typer.echo("[evaluate gate] Gate FAILED — exiting with code 1")
         raise typer.Exit(1)
+
+
+def _evidently_gate(
+    *,
+    thresholds_file: Optional[str],
+    run_id: Optional[str],
+    child_run_name: Optional[str],
+    evidently_url: Optional[str],
+    evidently_project: Optional[str],
+    evidently_token: Optional[str],
+    report_tag: Optional[str],
+    expected_tags: Optional[str],
+    gate_on: GateOn,
+    fail_on: FailOn,
+    max_evidence_age_minutes: int,
+    mlflow_only: dict[str, Optional[str]],
+) -> None:
+    """Gate on the newest matching Evidently report."""
+    misplaced = [name for name, value in mlflow_only.items() if value]
+    if misplaced:
+        raise typer.BadParameter(
+            f"{', '.join(misplaced)} cannot be used with --evidence-source evidently "
+            "(use --evidently-token for Evidently authentication)"
+        )
+    if not evidently_url or not evidently_project:
+        raise typer.BadParameter("--evidence-source evidently requires --evidently-url and --evidently-project")
+    if not report_tag and not run_id:
+        raise typer.BadParameter("--evidence-source evidently requires --report-tag or --run-id")
+    if gate_on == GateOn.thresholds and not thresholds_file:
+        raise typer.BadParameter("--gate-on thresholds requires --thresholds-file")
+    if gate_on == GateOn.tests and thresholds_file:
+        raise typer.BadParameter("--thresholds-file cannot be used with --gate-on tests")
+    try:
+        validate_evidently_url(evidently_url)
+        validate_project_id(evidently_project)
+        expected = eg.parse_expected_tags(expected_tags)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from None
+    if not evidently_token and evidently_requires_token(evidently_url):
+        raise typer.BadParameter("--evidently-token is required for an Evidently URL outside the cluster")
+
+    config = None
+    if thresholds_file:
+        try:
+            config = eg.load_gate_config(load_yaml_file(thresholds_file, "thresholds"))
+        except ValueError as error:
+            raise typer.BadParameter(f"invalid thresholds file: {error}") from None
+
+    typer.echo(f"[evaluate gate] Evidently project: {evidently_project}")
+    typer.echo(
+        f"[evaluate gate] Report tag: {report_tag or '(any)'}  Job: {run_id or '(any)'}"
+        + (f"/{child_run_name}" if child_run_name else "")
+    )
+    typer.echo(f"[evaluate gate] Gate on: {gate_on.value}")
+
+    client = EvidentlyClient(evidently_url, evidently_project, evidently_token)
+    report = None
+    report_url = ""
+    outcome: eg.GateOutcome
+    try:
+        report = eg.select_report(
+            client.list_reports(),
+            report_tag=report_tag,
+            run_id=run_id,
+            child_run_name=child_run_name,
+        )
+        if report is None:
+            outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [eg.Reason(
+                "no_report", "no Evidently report matches the report tag and job identity",
+            )])
+        else:
+            report_url = client.report_url(report.id)
+            typer.echo(f"[evaluate gate] Selected report: {report.id}")
+            snapshot = client.get_snapshot(report.id)
+            outcome = _decide_on_report(
+                report, snapshot, config, gate_on, expected, max_evidence_age_minutes,
+            )
+    except EvidentlyError as error:
+        outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [eg.Reason(error.code, error.message)])
+
+    typer.echo(f"[evaluate gate] Overall result: {outcome.result.upper()}")
+    for reason in outcome.reasons:
+        typer.echo(f"[evaluate gate]   {reason.code}: {reason.message}")
+
+    summary = _evidently_summary(outcome, report, report_url, report_tag, run_id, child_run_name, config)
+    github_step_summary(summary)
+    github_output({
+        "result": outcome.result,
+        "resolved-run-id": report.id if report else "",
+        "report-url": report_url,
+        "reasons": json.dumps([reason.code for reason in outcome.reasons]),
+        "evidence-tags": json.dumps(report.metadata if report else {}, sort_keys=True),
+        "summary": summary,
+    })
+
+    if outcome.result == eg.RESULT_INSUFFICIENT:
+        typer.echo("[evaluate gate] Evidence is missing or untrusted — exiting with code 2")
+        raise typer.Exit(2)
+    if outcome.result == eg.RESULT_FAIL and fail_on == FailOn.fail:
+        typer.echo("[evaluate gate] Gate FAILED — exiting with code 1")
+        raise typer.Exit(1)
+
+
+def _decide_on_report(
+    report,
+    snapshot: dict,
+    config,
+    gate_on: GateOn,
+    expected: dict[str, str],
+    max_evidence_age_minutes: int,
+) -> "eg.GateOutcome":
+    metrics = parse_metrics(snapshot)
+    evidence_issues = eg.validate_evidence(
+        report,
+        metrics,
+        expected_tags=expected,
+        max_age=timedelta(minutes=max_evidence_age_minutes),
+        min_sample_count=config.min_sample_count if config else None,
+    )
+    if evidence_issues:
+        return eg.GateOutcome(eg.RESULT_INSUFFICIENT, evidence_issues)
+    if gate_on == GateOn.tests:
+        tests = parse_tests(snapshot)
+        failures, warnings, insufficient = eg.evaluate_tests(tests)
+        return eg.GateOutcome(
+            eg.decide(failures, warnings, insufficient),
+            insufficient + failures + warnings,
+            tests=tests,
+        )
+    checks, failures, insufficient = eg.evaluate_thresholds(metrics, config)
+    return eg.GateOutcome(eg.decide(failures, [], insufficient), insufficient + failures, checks=checks)
+
+
+def _evidently_summary(
+    outcome: "eg.GateOutcome",
+    report,
+    report_url: str,
+    report_tag: Optional[str],
+    run_id: Optional[str],
+    child_run_name: Optional[str],
+    config,
+) -> str:
+    identity = [f"**Report tag:** `{report_tag}`"] if report_tag else []
+    if run_id:
+        identity.append(f"**Job:** `{run_id}`" + (f" / `{child_run_name}`" if child_run_name else ""))
+    if report:
+        identity.append(f"**Evidently report:** [{report.id}]({report_url})")
+    if config and config.version:
+        identity.append(f"**Thresholds version:** `{config.version}`")
+    lines = [f"## Evaluation Gate — {outcome.result.upper()}", "  ".join(identity), ""]
+
+    icons = {"PASS": "✅", "SUCCESS": "✅", "FAIL": "❌", "WARNING": "⚠️", "ERROR": "⚠️", "MISSING": "⚠️", "SKIPPED": "⏭️"}
+    if outcome.checks:
+        lines += ["| Metric | Check | Actual | Threshold | Status |", "|--------|-------|--------|-----------|--------|"]
+        for check in outcome.checks:
+            actual = "—" if check.actual is None else f"{check.actual:.4f}"
+            lines.append(
+                f"| {check.rule} | {check.check} | {actual} | {check.threshold} | "
+                f"{icons.get(check.status, '')} {check.status} |"
+            )
+        lines.append("")
+    if outcome.tests:
+        lines += ["| Test | Status |", "|------|--------|"]
+        for test in outcome.tests:
+            lines.append(f"| {test.name} | {icons.get(test.status, '')} {test.status} |")
+        lines.append("")
+    if outcome.reasons:
+        lines += ["### Reasons", *[f"- `{r.code}` — {r.message}" for r in outcome.reasons]]
+    return "\n".join(lines)
 
 
 def _resolve_child_run_id(

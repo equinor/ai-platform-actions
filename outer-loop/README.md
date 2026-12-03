@@ -6,13 +6,13 @@ A unified GitHub Action for ML experiment analytics and evaluation: evaluate gat
 
 ## Overview
 
-The Outer Loop action provides a single entry point for all post-training and production-monitoring workflows. It uses a `verb` + `subject` pattern (e.g. `evaluate gate`, `compare candidates`) to route requests to the appropriate command module. Authentication is handled via a token from the `azLogin` action or, when running locally, via `DefaultAzureCredential`. All metric data is read through an MLFlow backend — either an **MLFlow proxy** service or directly from an **AzureML workspace tracking URI** — the action does not call Azure ML directly except where noted.
+The Outer Loop action provides a single entry point for all post-training and production-monitoring workflows. It uses a `verb` + `subject` pattern (e.g. `evaluate gate`, `compare candidates`) to route requests to the appropriate command module. Authentication is handled via a token from the `azLogin` action or, when running locally, via `DefaultAzureCredential`. All metric data is read through an MLFlow backend — either an **MLFlow proxy** service or directly from an **AzureML workspace tracking URI** — except that `evaluate gate` can instead read a published **Evidently** report. The action does not call Azure ML directly except where noted.
 
 ### Commands
 
 | Verb | Subject | Purpose |
 |------|---------|---------|
-| `evaluate` | `gate` | Compare run metrics against thresholds; exit 1 on failure |
+| `evaluate` | `gate` | Compare MLflow run metrics or an Evidently report against thresholds or Evidently tests; exit 1 on failure |
 | `evaluate` | `policy` | Apply decision policy rules to monitoring signals |
 | `compare` | `candidates` | Rank experiment runs by weighted metrics; output best run |
 | `report` | `experiment` | Generate an experiment summary and post it as a step summary |
@@ -53,6 +53,33 @@ loss:
 See [outer-loop-config.md](outer-loop-config.md#thresholdsyaml----used-by-evaluate-gate) for the full format reference.
 
 **Outputs:** `result` (`pass` | `fail`), `resolved-run-id` (the run actually evaluated), `summary` (Markdown table)
+
+Set `fail-on: error` to exit 0 when the result is `fail`, so a rejected candidate is a normal workflow outcome that later steps branch on.
+
+#### Gating on an Evidently report
+
+With `evidence-source: evidently` the gate reads the same evidence people review in the Evidently UI, through the Evidently UI REST API.
+
+**Required inputs:** `evidently-url`, `evidently-project`, and `report-tag` or `run-id`; plus `thresholds-file` when `gate-on: thresholds` (default)  
+**Optional inputs:** `evidently-token`, `run-id`, `child-run-name`, `expected-tags`, `gate-on`, `fail-on`, `max-evidence-age-minutes` (default 1440)  
+**Not allowed:** `mlflow-url`, `experiment-name`, `token`, `expires-on`
+
+1. **Select** the newest report that has the `report-tag` tag and, when given, the `aip.job.root` = `run-id` and `aip.job.node` = `child-run-name` metadata.
+2. **Trust** the report: every `expected-tags` line (`key=value`) must equal the report metadata; the report must be younger than `max-evidence-age-minutes` (from the timezone-aware `aip.observed_at` metadata, else the report timestamp read as UTC); and the sample count must reach the thresholds file's `min_sample_count`.
+3. **Decide** with `gate-on: thresholds` (the thresholds file, including comparative rules against other series such as `production` or `persistence`) or `gate-on: tests` (Evidently test outcomes: `FAIL` → `fail`, `WARNING` → `warning`, `ERROR` → `insufficient-evidence`).
+
+| Result | Meaning | Exit code |
+|--------|---------|-----------|
+| `pass` | All rules or tests pass | 0 |
+| `warning` | Only non-critical Evidently tests failed | 0 |
+| `fail` | A rule or critical test failed | 1, or 0 with `fail-on: error` |
+| `insufficient-evidence` | No matching report, untrusted identity, stale, too few samples, absent metric, or Evidently unreachable/unauthorized | 2 |
+
+**Authentication:** pass an authenticated JWT for the Evidently gateway as `evidently-token`; it is sent as `Authorization: Bearer`. It is required unless `evidently-url` is an in-cluster `http://*.svc.cluster.local` service. Mask the token (`::add-mask::`) in the step that produces it, because step inputs are printed in the log.
+
+**Outputs:** `result`, `reasons` (JSON list of reason codes such as `regression_vs:MAE:production` or `stale_evidence`), `report-url`, `resolved-run-id` (the Evidently report ID), `evidence-tags` (JSON report metadata), `summary`
+
+See [outer-loop-config.md](outer-loop-config.md#evidently-reports-evidence-source-evidently) for the thresholds rules.
 
 ---
 
@@ -172,7 +199,21 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 
 | Input | Description | Required |
 |-------|-------------|----------|
-| `mlflow-url` | MLFlow backend URL or AzureML tracking URI. Accepts `https://` proxy URLs (e.g. `https://mlflow-proxy.cluster.aurora.equinor.com`) or `azureml://` tracking URIs from an AzureML workspace. | Yes |
+| `mlflow-url` | MLFlow backend URL or AzureML tracking URI. Accepts `https://` proxy URLs (e.g. `https://mlflow-proxy.cluster.aurora.equinor.com`) or `azureml://` tracking URIs from an AzureML workspace. | Yes, except `evaluate gate` with `evidence-source: evidently` |
+
+### Evidently backend (`evaluate gate`)
+
+| Input | Description | Required |
+|-------|-------------|----------|
+| `evidence-source` | `mlflow` (default) or `evidently`. | No |
+| `evidently-url` | Evidently UI base URL: `https://` gateway, or `http://` to an in-cluster `*.svc.cluster.local` service. | With `evidently` |
+| `evidently-project` | Evidently project UUID. | With `evidently` |
+| `evidently-token` | Authenticated JWT for the Evidently gateway, sent as a bearer token. Not needed in-cluster. | Gateway only |
+| `report-tag` | Evidently report tag to gate on. | `report-tag` or `run-id` |
+| `expected-tags` | Newline-separated `key=value` pairs that must equal the report metadata. | No |
+| `gate-on` | `thresholds` (default) or `tests`. | No |
+| `fail-on` | `fail` (default): exit 1 on `fail`. `error`: exit 0 on `fail`; missing or untrusted evidence still exits 2. Also applies to the MLflow gate. | No |
+| `max-evidence-age-minutes` | Maximum report age (default 1440). | No |
 
 ### Experiment / run targeting
 
@@ -213,8 +254,11 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 
 | Output | Description |
 |--------|-------------|
-| `result` | `pass`/`fail` for `evaluate gate`; recommended action string for `evaluate policy`; JSON signals for `check monitoring`. |
-| `resolved-run-id` | Run ID actually evaluated by `evaluate gate`, after child/latest resolution. |
+| `result` | `pass`/`fail` for `evaluate gate` (plus `warning`/`insufficient-evidence` with Evidently); recommended action string for `evaluate policy`; JSON signals for `check monitoring`. |
+| `resolved-run-id` | Run ID actually evaluated by `evaluate gate`, after child/latest resolution (the Evidently report ID with `evidence-source: evidently`). |
+| `report-url` | Evidently UI link to the report evaluated by `evaluate gate`. |
+| `reasons` | JSON list of reason codes behind an Evidently gate result. |
+| `evidence-tags` | JSON object with the metadata of the evaluated Evidently report. |
 | `best-run-id` | Run ID of the best candidate (`compare candidates` only). |
 | `best-run-metrics` | JSON-encoded metrics of the best candidate run (`compare candidates` only). |
 | `summary` | Human-readable Markdown summary, also posted as a GitHub step summary. |
@@ -280,6 +324,37 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 - name: Show which run was gated
   run: echo "Evaluated run: ${{ steps.gate.outputs.resolved-run-id }}"
 ```
+
+### Gate a candidate on an Evidently regression report
+
+The pipeline's evaluation node publishes a report tagged `demo-performance` with `aip.job.root` / `aip.job.node` metadata. A rejection is a normal outcome (`fail-on: error`); the promotion job runs only on `pass`.
+
+```yaml
+- name: Evaluate performance gate
+  id: gate
+  uses: equinor/ai-platform-actions/outer-loop@main
+  with:
+    verb: evaluate
+    subject: gate
+    evidence-source: evidently
+    evidently-url: ${{ vars.EVIDENTLY_URL }}
+    evidently-project: ${{ vars.EVIDENTLY_PROJECT_ID }}
+    evidently-token: ${{ steps.evidently-login.outputs.token }}   # authenticated JWT, masked
+    report-tag: demo-performance
+    run-id: ${{ steps.submit.outputs.version }}
+    child-run-name: performance
+    thresholds-file: ./outer-loop/experiments/demo-promotion-gate.yaml
+    expected-tags: |
+      aip.model.name=${{ env.MODEL_NAME }}
+    fail-on: error
+
+- name: Show gate outcome
+  run: |
+    echo "Result: ${{ steps.gate.outputs.result }} reasons: ${{ steps.gate.outputs.reasons }}"
+    echo "Report: ${{ steps.gate.outputs.report-url }}"
+```
+
+For a data-quality gate, set `gate-on: tests` and omit `thresholds-file`; non-critical Evidently tests then give `warning`, critical ones `fail`.
 
 ### Compare candidate runs and promote the best
 
@@ -414,6 +489,8 @@ The action is organized into modular Python files under `src/aip/outer/`:
 | `action_entrypoint.py` | Validates GitHub Action inputs and builds a command-specific CLI invocation |
 | `main.py` | Registers sub-typers for each verb and remains the direct CLI entry point |
 | `evaluate.py` | `evaluate gate` and `evaluate policy` commands |
+| `evidently_backend.py` | Read-only Evidently UI REST client (report list, JSON snapshot) and snapshot parsing |
+| `evidently_gate.py` | Evidently gate logic: report selection, evidence trust checks, thresholds and test outcomes |
 | `compare.py` | `compare candidates` command |
 | `report.py` | `report experiment` command |
 | `check.py` | `check monitoring` command |
