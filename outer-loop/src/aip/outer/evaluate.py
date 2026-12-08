@@ -17,15 +17,9 @@ import typer
 
 from . import evidently_gate as eg
 from .evidence import validate_monitoring_evidence
-from .evidently_backend import (
-    EvidentlyClient,
-    EvidentlyError,
-    evidently_requires_token,
-    parse_metrics,
-    parse_tests,
-    validate_evidently_url,
-    validate_project_id,
-)
+from .evidently_backend import EvidentlyClient, EvidentlyError, parse_metrics, parse_tests
+from .evidently_cli import require_evidently_source, validate_evidently_options, validate_mlflow_source
+from .evidently_common import EvidenceSource, Reason, validate_evidence
 from .util import (
     create_mlflow_client,
     empty_string_to_none,
@@ -61,11 +55,6 @@ POLICY_RULES = (
 # ---------------------------------------------------------------------------
 # evaluate gate (US1)
 # ---------------------------------------------------------------------------
-
-class EvidenceSource(str, Enum):
-    mlflow = "mlflow"
-    evidently = "evidently"
-
 
 class GateOn(str, Enum):
     thresholds = "thresholds"
@@ -121,47 +110,23 @@ def gate(
       loss: {max: 0.15}
     """
     if evidence_source == EvidenceSource.evidently:
+        url, project = require_evidently_source(ctx, evidently_url, evidently_project)
         _evidently_gate(
             thresholds_file=thresholds_file,
             run_id=run_id,
             child_run_name=child_run_name,
-            evidently_url=evidently_url,
-            evidently_project=evidently_project,
+            evidently_url=url,
+            evidently_project=project,
             evidently_token=evidently_token,
             report_tag=report_tag,
             expected_tags=expected_tags,
             gate_on=gate_on,
             fail_on=fail_on,
             max_evidence_age_minutes=max_evidence_age_minutes,
-            mlflow_only={
-                "--mlflow-url": mlflow_url,
-                "--experiment-name": experiment_name,
-                "--token": token,
-                "--expires-on": expires_on,
-            },
         )
         return
 
-    evidently_only = [
-        name for name, value in {
-            "--evidently-url": evidently_url,
-            "--evidently-project": evidently_project,
-            "--evidently-token": evidently_token,
-            "--report-tag": report_tag,
-            "--expected-tags": expected_tags,
-        }.items() if value
-    ]
-    if gate_on == GateOn.tests:
-        evidently_only.append("--gate-on tests")
-    # Compared by name: newer Typer vendors click, so ParameterSource is not importable portably.
-    max_age_source = ctx.get_parameter_source("max_evidence_age_minutes")
-    if getattr(max_age_source, "name", "DEFAULT") != "DEFAULT":
-        evidently_only.append("--max-evidence-age-minutes")
-    if evidently_only:
-        raise typer.BadParameter(
-            f"{', '.join(evidently_only)} require --evidence-source evidently"
-        )
-
+    validate_mlflow_source(ctx, gate_on_tests=gate_on == GateOn.tests)
     if not mlflow_url:
         typer.echo("[evaluate gate] ERROR: --mlflow-url is required", err=True)
         raise typer.Exit(1)
@@ -273,39 +238,23 @@ def _evidently_gate(
     thresholds_file: Optional[str],
     run_id: Optional[str],
     child_run_name: Optional[str],
-    evidently_url: Optional[str],
-    evidently_project: Optional[str],
+    evidently_url: str,
+    evidently_project: str,
     evidently_token: Optional[str],
     report_tag: Optional[str],
     expected_tags: Optional[str],
     gate_on: GateOn,
     fail_on: FailOn,
     max_evidence_age_minutes: int,
-    mlflow_only: dict[str, Optional[str]],
 ) -> None:
     """Gate on the newest matching Evidently report."""
-    misplaced = [name for name, value in mlflow_only.items() if value]
-    if misplaced:
-        raise typer.BadParameter(
-            f"{', '.join(misplaced)} cannot be used with --evidence-source evidently "
-            "(use --evidently-token for Evidently authentication)"
-        )
-    if not evidently_url or not evidently_project:
-        raise typer.BadParameter("--evidence-source evidently requires --evidently-url and --evidently-project")
     if not report_tag and not run_id:
         raise typer.BadParameter("--evidence-source evidently requires --report-tag or --run-id")
     if gate_on == GateOn.thresholds and not thresholds_file:
         raise typer.BadParameter("--gate-on thresholds requires --thresholds-file")
     if gate_on == GateOn.tests and thresholds_file:
         raise typer.BadParameter("--thresholds-file cannot be used with --gate-on tests")
-    try:
-        validate_evidently_url(evidently_url)
-        validate_project_id(evidently_project)
-        expected = eg.parse_expected_tags(expected_tags)
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from None
-    if not evidently_token and evidently_requires_token(evidently_url):
-        raise typer.BadParameter("--evidently-token is required for an Evidently URL outside the cluster")
+    expected = validate_evidently_options(evidently_url, evidently_project, evidently_token, expected_tags)
 
     config = None
     if thresholds_file:
@@ -333,7 +282,7 @@ def _evidently_gate(
             child_run_name=child_run_name,
         )
         if report is None:
-            outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [eg.Reason(
+            outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [Reason(
                 "no_report", "no Evidently report matches the report tag and job identity",
             )])
         else:
@@ -344,7 +293,7 @@ def _evidently_gate(
                 report, snapshot, config, gate_on, expected, max_evidence_age_minutes,
             )
     except EvidentlyError as error:
-        outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [eg.Reason(error.code, error.message)])
+        outcome = eg.GateOutcome(eg.RESULT_INSUFFICIENT, [Reason(error.code, error.message)])
 
     typer.echo(f"[evaluate gate] Overall result: {outcome.result.upper()}")
     for reason in outcome.reasons:
@@ -378,7 +327,7 @@ def _decide_on_report(
     max_evidence_age_minutes: int,
 ) -> "eg.GateOutcome":
     metrics = parse_metrics(snapshot)
-    evidence_issues = eg.validate_evidence(
+    evidence_issues = validate_evidence(
         report,
         metrics,
         expected_tags=expected,

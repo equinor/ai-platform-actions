@@ -9,17 +9,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from .evidently_backend import EvidentlyReport, MetricResult, TestResult, numeric
-
-JOB_ROOT_TAG = "aip.job.root"
-JOB_NODE_TAG = "aip.job.node"
-OBSERVED_AT_TAG = "aip.observed_at"
-SAMPLE_COUNT_TAG = "sample_count"
-DEFAULT_SERIES = "default"
-SERIES_LABEL = "regression_name"
+from .evidently_backend import EvidentlyReport, MetricResult, TestResult
+from .evidently_common import DEFAULT_SERIES, JOB_NODE_TAG, JOB_ROOT_TAG, Reason, find_value, newest_first
 
 RESULT_PASS = "pass"
 RESULT_WARNING = "warning"
@@ -37,12 +30,6 @@ DEFAULT_DIRECTIONS = {
 V2_KEYS = {"version", "min_sample_count", "on_missing_series", "metrics"}
 RULE_KEYS = {"metric", "series", "value", "labels", "min", "max", "beat", "max_regression", "direction"}
 MISSING_SERIES_ACTIONS = {"skip", RESULT_INSUFFICIENT}
-
-
-@dataclass(frozen=True)
-class Reason:
-    code: str
-    message: str
 
 
 @dataclass(frozen=True)
@@ -195,37 +182,9 @@ def load_gate_config(raw: Any) -> GateConfig:
     )
 
 
-def parse_expected_tags(text: Optional[str]) -> dict[str, str]:
-    """Parse newline-separated ``key=value`` pairs."""
-    expected: dict[str, str] = {}
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        key, sep, value = line.partition("=")
-        key = key.strip()
-        if not sep or not key:
-            raise ValueError("expected-tags lines must have the form key=value")
-        if key in expected:
-            raise ValueError(f"expected-tags repeats key {key!r}")
-        expected[key] = value.strip()
-    return expected
-
-
 # ---------------------------------------------------------------------------
-# Report selection and evidence validation
+# Report selection
 # ---------------------------------------------------------------------------
-
-def _as_utc(moment: datetime) -> datetime:
-    # Evidently stores naive publisher-local timestamps; Azure ML jobs run in UTC.
-    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
-
-
-def newest_first(reports: list[EvidentlyReport]) -> list[EvidentlyReport]:
-    """Return the reports sorted by timestamp, newest first; reports without one sort last."""
-    epoch = datetime.min.replace(tzinfo=timezone.utc)
-    return sorted(reports, key=lambda r: _as_utc(r.timestamp) if r.timestamp else epoch, reverse=True)
-
 
 def select_report(
     reports: list[EvidentlyReport],
@@ -244,108 +203,9 @@ def select_report(
     return matches[0] if matches else None
 
 
-def sample_count(report: EvidentlyReport, metrics: list[MetricResult]) -> Optional[float]:
-    if SAMPLE_COUNT_TAG in report.metadata:
-        return numeric(report.metadata[SAMPLE_COUNT_TAG])
-    row_counts = [m for m in metrics if m.name == "RowCount" and not m.params]
-    return numeric(row_counts[0].value) if len(row_counts) == 1 else None
-
-
-def check_sample_count(
-    report: EvidentlyReport, metrics: list[MetricResult], min_sample_count: Optional[int]
-) -> list[Reason]:
-    """Return a reason when the report has fewer than ``min_sample_count`` samples or no count."""
-    if min_sample_count is None:
-        return []
-    count = sample_count(report, metrics)
-    if count is None:
-        return [Reason(
-            "missing_sample_count",
-            f"report has no {SAMPLE_COUNT_TAG} metadata or RowCount metric",
-        )]
-    if count < min_sample_count:
-        return [Reason(
-            "insufficient_samples",
-            f"sample count {count:g} is below {min_sample_count}",
-        )]
-    return []
-
-
-def validate_evidence(
-    report: EvidentlyReport,
-    metrics: list[MetricResult],
-    *,
-    expected_tags: dict[str, str],
-    max_age: timedelta,
-    min_sample_count: Optional[int],
-    now: Optional[datetime] = None,
-) -> list[Reason]:
-    """Return reasons why the report cannot be trusted for a gate decision."""
-    reasons: list[Reason] = []
-    for key, expected in expected_tags.items():
-        actual = report.metadata.get(key)
-        if actual != expected:
-            reasons.append(Reason(
-                f"tag_mismatch:{key}",
-                f"{key}: expected {expected!r}, got {actual!r}",
-            ))
-
-    reference_time = _as_utc(now) if now is not None else datetime.now(timezone.utc)
-    observed_raw = report.metadata.get(OBSERVED_AT_TAG)
-    if observed_raw:
-        try:
-            observed = datetime.fromisoformat(observed_raw.replace("Z", "+00:00"))
-            if observed.tzinfo is None:
-                raise ValueError
-        except ValueError:
-            reasons.append(Reason("invalid_observed_at", f"{OBSERVED_AT_TAG} must be timezone-aware ISO 8601"))
-            observed = None
-        if observed and observed > reference_time + timedelta(minutes=5):
-            reasons.append(Reason("future_evidence", f"{OBSERVED_AT_TAG} is in the future"))
-    else:
-        observed = _as_utc(report.timestamp) if report.timestamp else None
-        if observed is None:
-            reasons.append(Reason("missing_timestamp", "report has no timestamp"))
-    if observed and reference_time - observed > max_age:
-        reasons.append(Reason(
-            "stale_evidence",
-            f"report observed at {observed.isoformat()} is older than {int(max_age.total_seconds() // 60)} minutes",
-        ))
-
-    reasons.extend(check_sample_count(report, metrics, min_sample_count))
-    return reasons
-
-
 # ---------------------------------------------------------------------------
 # Thresholds and tests
 # ---------------------------------------------------------------------------
-
-def find_value(
-    metrics: list[MetricResult], rule: Rule, series: str
-) -> tuple[Optional[float], Optional[str]]:
-    """Return (value, None) or (None, problem) where problem is missing|ambiguous|invalid."""
-    matches = [
-        m for m in metrics
-        if m.name == rule.metric
-        and all(str(m.params.get(k)) == v for k, v in rule.labels.items())
-    ]
-    if any(SERIES_LABEL in m.params for m in matches):
-        matches = [m for m in matches if str(m.params.get(SERIES_LABEL)) == series]
-    elif series != DEFAULT_SERIES:
-        matches = []
-    if not matches:
-        return None, "missing"
-    if len(matches) > 1:
-        return None, "ambiguous"
-    raw = matches[0].value
-    if isinstance(raw, dict):
-        key = rule.value or ("mean" if "mean" in raw else None)
-        if key is None or key not in raw:
-            return None, "ambiguous"
-        raw = raw[key]
-    value = numeric(raw)
-    return (value, None) if value is not None else (None, "invalid")
-
 
 def _fmt(value: Optional[float]) -> str:
     return "—" if value is None else f"{value:.4g}"
@@ -360,8 +220,8 @@ def evaluate_thresholds(
     insufficient: list[Reason] = []
 
     for rule in config.rules:
-        actual, problem = find_value(metrics, rule, rule.series)
-        if problem:
+        actual, problem = find_value(metrics, rule.metric, rule.series, labels=rule.labels, value_key=rule.value)
+        if actual is None:
             code = "missing_metric" if problem == "missing" else f"{problem}_metric"
             insufficient.append(Reason(
                 f"{code}:{rule.key}",
@@ -388,8 +248,8 @@ def evaluate_thresholds(
         if rule.max_regression:
             comparisons.append(("max_regression", rule.max_regression.series))
         for kind, series in comparisons:
-            baseline, problem = find_value(metrics, rule, series)
-            if problem:
+            baseline, problem = find_value(metrics, rule.metric, series, labels=rule.labels, value_key=rule.value)
+            if baseline is None:
                 if config.on_missing_series.get(series) == "skip":
                     checks.append(Check(rule.key, f"{kind} {series}", actual, "series absent", "SKIPPED"))
                 else:

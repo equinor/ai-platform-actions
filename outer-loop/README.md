@@ -554,7 +554,9 @@ The action is organized into modular Python files under `src/aip/outer/`:
 | `main.py` | Registers sub-typers for each verb and remains the direct CLI entry point |
 | `evaluate.py` | `evaluate gate` and `evaluate policy` commands |
 | `evidently_backend.py` | Read-only Evidently UI REST client (report list, JSON snapshot) and snapshot parsing |
-| `evidently_gate.py` | Evidently gate logic: report selection, evidence trust checks, thresholds and test outcomes |
+| `evidently_common.py` | Shared report identity, tag parsing, freshness and sample-count checks, and metric lookup |
+| `evidently_cli.py` | Source-specific CLI flag checks and validation of Evidently connection settings and expected tags |
+| `evidently_gate.py` | Evidently gate logic: report selection, thresholds and test outcomes |
 | `evidently_compare.py` | Evidently candidate logic: ranking-file validation, candidate selection (newest report per job), metric extraction |
 | `compare.py` | `compare candidates` command |
 | `report.py` | `report experiment` command |

@@ -13,15 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .evidently_backend import EvidentlyReport, MetricResult
-from .evidently_gate import (
-    DEFAULT_SERIES,
-    JOB_NODE_TAG,
-    JOB_ROOT_TAG,
-    Reason,
-    Rule,
-    find_value,
-    newest_first,
-)
+from .evidently_common import DEFAULT_SERIES, JOB_NODE_TAG, JOB_ROOT_TAG, Reason, find_value, newest_first
 
 MAX_CANDIDATES = 100
 DIRECTIONS = {"maximize", "minimize"}
@@ -173,9 +165,8 @@ def extract_metrics(
     values: dict[str, float] = {}
     reasons: list[Reason] = []
     for name in config.metric_names:
-        rule = Rule(key=name, metric=name, series=config.series)
-        value, problem = find_value(metrics, rule, config.series)
-        if problem:
+        value, problem = find_value(metrics, name, config.series)
+        if value is None:
             code = "missing_metric" if problem == "missing" else f"{problem}_metric"
             reasons.append(Reason(
                 f"{code}:{name}",

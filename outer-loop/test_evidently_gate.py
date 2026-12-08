@@ -17,7 +17,8 @@ from typer.testing import CliRunner
 
 from aip.outer import evidently_compare as ec
 from aip.outer import evidently_gate as eg
-from aip.outer.evidently_backend import EvidentlyClient, parse_metrics, parse_tests
+from aip.outer.evidently_backend import EvidentlyClient, EvidentlyReport, parse_metrics, parse_tests
+from aip.outer.evidently_common import DEFAULT_SERIES, parse_expected_tags, validate_evidence
 from aip.outer.main import app as outer_app
 
 DATA = Path(__file__).parent / "testdata" / "evidently"
@@ -62,7 +63,7 @@ def _client_with(reports: list[dict], snapshots: dict[str, dict] | None = None) 
     return client
 
 
-def _perf_report() -> tuple[eg.EvidentlyReport, list]:
+def _perf_report() -> tuple[EvidentlyReport, list]:
     client = _client_with(_reports_payload())
     report = eg.select_report(client.list_reports(), report_tag="demo-performance", run_id=None, child_run_name=None)
     return report, parse_metrics(client.get_snapshot(report.id))
@@ -107,7 +108,7 @@ class TestGateConfig:
         config = eg.load_gate_config({"MAE": {"metric": None, "series": None, "max": 3.0}})
         assert len(config.rules) == 1
         assert config.rules[0].metric == "MAE"
-        assert config.rules[0].series == eg.DEFAULT_SERIES
+        assert config.rules[0].series == DEFAULT_SERIES
 
 
 class TestRecordedSnapshots:
@@ -199,14 +200,14 @@ class TestEvidence:
 
     def test_identity_freshness_and_sample_count_fail_closed(self):
         report, metrics = _perf_report()
-        ok = eg.validate_evidence(
+        ok = validate_evidence(
             report, metrics,
             expected_tags={"aip.model.name": "demo-model"},
             max_age=timedelta(days=1), min_sample_count=120, now=NOW,
         )
         assert ok == []
 
-        issues = eg.validate_evidence(
+        issues = validate_evidence(
             report, metrics,
             expected_tags={"aip.model.name": "other", "aip.data.current": "x"},
             max_age=timedelta(hours=1), min_sample_count=121, now=NOW,
@@ -217,9 +218,9 @@ class TestEvidence:
         ]
 
     def test_expected_tags_parsing(self):
-        assert eg.parse_expected_tags("\n a=1 \nb = x=y\n") == {"a": "1", "b": "x=y"}
+        assert parse_expected_tags("\n a=1 \nb = x=y\n") == {"a": "1", "b": "x=y"}
         with pytest.raises(ValueError):
-            eg.parse_expected_tags("no-separator")
+            parse_expected_tags("no-separator")
 
     def test_list_reports_omits_none_metadata_values(self):
         reports = _reports_payload()
@@ -238,7 +239,7 @@ class TestEvidence:
     def test_validate_evidence_normalizes_naive_now_as_utc(self):
         report, metrics = _perf_report()
         naive_now = NOW.replace(tzinfo=None)
-        issues = eg.validate_evidence(
+        issues = validate_evidence(
             report, metrics,
             expected_tags={"aip.model.name": "demo-model"},
             max_age=timedelta(days=1), min_sample_count=120, now=naive_now,
@@ -332,7 +333,7 @@ class TestEvidentlyGateCli:
         # Evidently inputs are rejected for the MLflow source rather than ignored.
         ["--mlflow-url", "https://m", "--experiment-name", "e", "--thresholds-file", "t", "--report-tag", "x"],
         ["--mlflow-url", "https://m", "--experiment-name", "e", "--thresholds-file", "t",
-         "--max-evidence-age-minutes", "60"],
+         "--max-evidence-age-minutes", "1440"],  # explicitly setting even the default is Evidently-only
         ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
          "--report-tag", "x", "--gate-on", "tests"],  # gateway URL without a token
         ["--evidence-source", "evidently", "--evidently-url", "http://evidently.example.com",
@@ -405,7 +406,7 @@ def _compare_client(reports: list[dict], snapshots: dict[str, dict]) -> Evidentl
     return client
 
 
-def _parsed(reports: list[dict]) -> list[eg.EvidentlyReport]:
+def _parsed(reports: list[dict]) -> list[EvidentlyReport]:
     return _compare_client(reports, {}).list_reports()
 
 
@@ -473,7 +474,7 @@ class TestEvidentlyCompare:
             "directions": {"RMSE": "minimize"},
         })
         assert config.primary == ""
-        assert config.series == eg.DEFAULT_SERIES
+        assert config.series == DEFAULT_SERIES
         assert config.directions == {"RMSE": "minimize"}
 
         with_primary = ec.load_ranking_config({
@@ -545,9 +546,15 @@ class TestEvidentlyCompareCli:
         assert "best-run-id=\n" in outputs
         assert 'reasons=["no_report@job-missing", "stale_evidence@job-stale"]' in outputs
 
-    def test_service_error_aborts_without_a_partial_ranking(self, tmp_path):
+    @pytest.mark.parametrize("http_status, exit_code, best, reason", [
+        (401, 2, "", "evidently_unauthorized"),
+        (404, 0, "job-a", "evidently_not_found@job-b"),
+    ])
+    def test_snapshot_errors_exclude_a_deleted_report_but_abort_on_service_error(
+        self, tmp_path, http_status, exit_code, best, reason,
+    ):
         client = _compare_client([_candidate(1, "job-a"), _candidate(2, "job-b")], {_report_id(1): _perf_snapshot()})
-        snapshot_calls = iter([None, MagicMock(ok=False, status_code=401)])
+        snapshot_calls = iter([None, MagicMock(ok=False, status_code=http_status)])
 
         original = client._session.get.side_effect
 
@@ -560,9 +567,9 @@ class TestEvidentlyCompareCli:
 
         client._session.get.side_effect = flaky
         result, outputs = self._run(["--report-tag", "demo-performance"], tmp_path, client)
-        assert result.exit_code == 2
-        assert "best-run-id=\n" in outputs
-        assert 'reasons=["evidently_unauthorized"]' in outputs
+        assert result.exit_code == exit_code, result.output
+        assert f"best-run-id={best}\n" in outputs
+        assert f'reasons=["{reason}"]' in outputs
         assert TOKEN not in result.output
 
     @pytest.mark.parametrize("args", [
@@ -574,7 +581,7 @@ class TestEvidentlyCompareCli:
         ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
          "--evidently-token", TOKEN],  # neither report-tag nor run-ids
         ["--mlflow-url", "https://m", "--experiment-name", "e", "--report-tag", "x"],
-        ["--mlflow-url", "https://m", "--experiment-name", "e", "--max-evidence-age-minutes", "60"],
+        ["--mlflow-url", "https://m", "--experiment-name", "e", "--max-evidence-age-minutes", "1440"],
     ])
     def test_invalid_input_combinations_are_usage_errors(self, args, tmp_path):
         ranking_path = tmp_path / "ranking.yaml"

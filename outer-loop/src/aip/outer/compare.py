@@ -7,22 +7,16 @@ Verbs:
 """
 
 import json
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Annotated, Optional
 
 import typer
 
 from . import evidently_compare as ec
-from . import evidently_gate as eg
-from .evaluate import EvidenceSource
-from .evidently_backend import (
-    EvidentlyClient,
-    EvidentlyError,
-    evidently_requires_token,
-    parse_metrics,
-    validate_evidently_url,
-    validate_project_id,
-)
+from .evidently_backend import EvidentlyClient, EvidentlyError, EvidentlyReport, parse_metrics
+from .evidently_cli import require_evidently_source, validate_evidently_options, validate_mlflow_source
+from .evidently_common import EvidenceSource, Reason, check_sample_count, validate_evidence
 from .util import (
     create_mlflow_client,
     empty_string_to_none,
@@ -83,44 +77,21 @@ def candidates(
         raise typer.Exit(1)
 
     if evidence_source == EvidenceSource.evidently:
+        url, project = require_evidently_source(ctx, evidently_url, evidently_project)
         _evidently_candidates(
             ranking_criteria_file=ranking_criteria_file,
             run_ids=run_ids,
             child_run_name=child_run_name,
-            evidently_url=evidently_url,
-            evidently_project=evidently_project,
+            evidently_url=url,
+            evidently_project=project,
             evidently_token=evidently_token,
             report_tag=report_tag,
             expected_tags=expected_tags,
             max_evidence_age_minutes=max_evidence_age_minutes,
-            mlflow_only={
-                "--mlflow-url": mlflow_url,
-                "--experiment-name": experiment_name,
-                "--run-name": run_name,
-                "--token": token,
-                "--expires-on": expires_on,
-            },
         )
         return
 
-    evidently_only = [
-        name for name, value in {
-            "--evidently-url": evidently_url,
-            "--evidently-project": evidently_project,
-            "--evidently-token": evidently_token,
-            "--report-tag": report_tag,
-            "--expected-tags": expected_tags,
-        }.items() if value
-    ]
-    # Compared by name: newer Typer vendors click, so ParameterSource is not importable portably.
-    max_age_source = ctx.get_parameter_source("max_evidence_age_minutes")
-    if getattr(max_age_source, "name", "DEFAULT") != "DEFAULT":
-        evidently_only.append("--max-evidence-age-minutes")
-    if evidently_only:
-        raise typer.BadParameter(
-            f"{', '.join(evidently_only)} require --evidence-source evidently"
-        )
-
+    validate_mlflow_source(ctx)
     if not mlflow_url:
         typer.echo("[compare candidates] ERROR: --mlflow-url is required", err=True)
         raise typer.Exit(1)
@@ -244,39 +215,67 @@ def candidates(
 PER_REPORT_ERRORS = {"evidently_not_found"}
 
 
+@dataclass(frozen=True)
+class RankedCandidate:
+    run_id: str
+    report: EvidentlyReport
+    report_url: str
+    metrics: dict[str, float]
+    score: float
+
+
+def _evaluate_candidate(
+    client: EvidentlyClient,
+    report: EvidentlyReport,
+    config: ec.RankingConfig,
+    expected_tags: dict[str, str],
+    max_age: timedelta,
+) -> RankedCandidate | list[Reason]:
+    """Score one trusted report, or return the reasons to exclude it."""
+    issues = validate_evidence(report, [], expected_tags=expected_tags, max_age=max_age, min_sample_count=None)
+    if issues:
+        return issues
+
+    try:
+        metrics = parse_metrics(client.get_snapshot(report.id))
+    except EvidentlyError as error:
+        if error.code not in PER_REPORT_ERRORS:
+            raise
+        return [Reason(error.code, error.message)]
+
+    issues = check_sample_count(report, metrics, config.min_sample_count)
+    values, problems = ec.extract_metrics(metrics, config)
+    if issues or problems:
+        return issues + problems
+
+    return RankedCandidate(
+        run_id=ec.candidate_id(report),
+        report=report,
+        report_url=client.report_url(report.id),
+        metrics=values,
+        score=_compute_score(
+            values, config.weights, config.direction, primary=config.primary, directions=config.directions,
+        ),
+    )
+
+
 def _evidently_candidates(
     *,
     ranking_criteria_file: str,
     run_ids: Optional[str],
     child_run_name: Optional[str],
-    evidently_url: Optional[str],
-    evidently_project: Optional[str],
+    evidently_url: str,
+    evidently_project: str,
     evidently_token: Optional[str],
     report_tag: Optional[str],
     expected_tags: Optional[str],
     max_evidence_age_minutes: int,
-    mlflow_only: dict[str, Optional[str]],
 ) -> None:
     """Rank the newest Evidently report of each matching job."""
-    misplaced = [name for name, value in mlflow_only.items() if value]
-    if misplaced:
-        raise typer.BadParameter(
-            f"{', '.join(misplaced)} cannot be used with --evidence-source evidently "
-            "(use --evidently-token for Evidently authentication)"
-        )
-    if not evidently_url or not evidently_project:
-        raise typer.BadParameter("--evidence-source evidently requires --evidently-url and --evidently-project")
     run_id_list = [r.strip() for r in run_ids.split(",") if r.strip()] if run_ids else []
     if not report_tag and not run_id_list:
         raise typer.BadParameter("--evidence-source evidently requires --report-tag or --run-ids")
-    try:
-        validate_evidently_url(evidently_url)
-        validate_project_id(evidently_project)
-        expected = eg.parse_expected_tags(expected_tags)
-    except ValueError as error:
-        raise typer.BadParameter(str(error)) from None
-    if not evidently_token and evidently_requires_token(evidently_url):
-        raise typer.BadParameter("--evidently-token is required for an Evidently URL outside the cluster")
+    expected = validate_evidently_options(evidently_url, evidently_project, evidently_token, expected_tags)
     try:
         config = ec.load_ranking_config(load_yaml_file(ranking_criteria_file, "ranking criteria"))
     except ValueError as error:
@@ -292,8 +291,8 @@ def _evidently_candidates(
 
     client = EvidentlyClient(evidently_url, evidently_project, evidently_token)
     max_age = timedelta(minutes=max_evidence_age_minutes)
-    ranked: list[dict] = []
-    excluded: list[tuple[str, eg.Reason]] = []
+    ranked: list[RankedCandidate] = []
+    excluded: list[tuple[str, Reason]] = []
     truncated = False
     try:
         selected, unmatched, truncated = ec.select_candidates(
@@ -310,46 +309,23 @@ def _evidently_candidates(
                 err=True,
             )
         if not selected and not unmatched:
-            excluded.append(("", eg.Reason(
+            excluded.append(("", Reason(
                 "no_report", "no Evidently report matches the report tag and job identity",
             )))
         for report in selected:
-            candidate = ec.candidate_id(report)
-            issues = eg.validate_evidence(
-                report, [], expected_tags=expected, max_age=max_age, min_sample_count=None,
-            )
-            if not issues:
-                try:
-                    metrics = parse_metrics(client.get_snapshot(report.id))
-                except EvidentlyError as error:
-                    if error.code not in PER_REPORT_ERRORS:
-                        raise
-                    issues = [eg.Reason(error.code, error.message)]
-                else:
-                    issues = eg.check_sample_count(report, metrics, config.min_sample_count)
-                    values, problems = ec.extract_metrics(metrics, config)
-                    issues += problems
-            if issues:
-                excluded.extend((candidate, issue) for issue in issues)
-                continue
-            score = _compute_score(
-                values, config.weights, config.direction,
-                primary=config.primary, directions=config.directions,
-            )
-            ranked.append({
-                "run_id": candidate,
-                "report": report,
-                "report_url": client.report_url(report.id),
-                "metrics": values,
-                "score": score,
-            })
+            result = _evaluate_candidate(client, report, config, expected, max_age)
+            if isinstance(result, RankedCandidate):
+                ranked.append(result)
+            else:
+                candidate_id = ec.candidate_id(report)
+                excluded.extend((candidate_id, reason) for reason in result)
     except EvidentlyError as error:
         ranked = []
         truncated = False
-        excluded.append(("", eg.Reason(error.code, error.message)))
+        excluded.append(("", Reason(error.code, error.message)))
 
     # Stable sort: equal scores keep newest-first order.
-    ranked.sort(key=lambda r: r["score"], reverse=True)
+    ranked.sort(key=lambda r: r.score, reverse=True)
     best = ranked[0] if ranked else None
     reasons = [f"{r.code}@{c}" if c else r.code for c, r in excluded]
 
@@ -357,15 +333,15 @@ def _evidently_candidates(
     for candidate, reason in excluded:
         typer.echo(f"[compare candidates]   {candidate or '-'}: {reason.code}: {reason.message}")
     if best:
-        typer.echo(f"[compare candidates] Best run: {best['run_id']} (score={best['score']:.4f})")
+        typer.echo(f"[compare candidates] Best run: {best.run_id} (score={best.score:.4f})")
 
     summary = _evidently_summary(ranked, excluded, config, report_tag, child_run_name, truncated=truncated)
     github_step_summary(summary)
     github_output({
-        "best-run-id": best["run_id"] if best else "",
-        "best-run-metrics": json.dumps(best["metrics"] if best else {}),
-        "report-url": best["report_url"] if best else "",
-        "evidence-tags": json.dumps(best["report"].metadata if best else {}, sort_keys=True),
+        "best-run-id": best.run_id if best else "",
+        "best-run-metrics": json.dumps(best.metrics if best else {}),
+        "report-url": best.report_url if best else "",
+        "evidence-tags": json.dumps(best.report.metadata if best else {}, sort_keys=True),
         "reasons": json.dumps(reasons),
         "summary": summary,
     })
@@ -376,9 +352,9 @@ def _evidently_candidates(
 
 
 def _evidently_summary(
-    ranked: list[dict],
-    excluded: list[tuple[str, "eg.Reason"]],
-    config: "ec.RankingConfig",
+    ranked: list[RankedCandidate],
+    excluded: list[tuple[str, Reason]],
+    config: ec.RankingConfig,
     report_tag: Optional[str],
     child_run_name: Optional[str],
     truncated: bool = False,
@@ -403,10 +379,10 @@ def _evidently_summary(
         ]
         for rank, run in enumerate(ranked, start=1):
             prefix = "🥇 " if rank == 1 else ""
-            values = [f"{run['metrics'][n]:.4f}" for n in names]
+            values = [f"{run.metrics[n]:.4f}" for n in names]
             lines.append(
-                f"| {rank} | {prefix}`{run['run_id']}` | [report]({run['report_url']}) | "
-                + " | ".join(values) + f" | {run['score']:.4f} |"
+                f"| {rank} | {prefix}`{run.run_id}` | [report]({run.report_url}) | "
+                + " | ".join(values) + f" | {run.score:.4f} |"
             )
         lines.append("")
     if excluded:
