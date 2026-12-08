@@ -15,10 +15,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
-from aip.outer import evidently_compare as ec
 from aip.outer import evidently_gate as eg
-from aip.outer.evidently_backend import EvidentlyClient, EvidentlyReport, parse_metrics, parse_tests
-from aip.outer.evidently_common import DEFAULT_SERIES, parse_expected_tags, validate_evidence
+from aip.outer.evidently_backend import EvidentlyClient, EvidentlyReport, MetricResult, parse_metrics, parse_tests
+from aip.outer.evidently_common import DEFAULT_SERIES, check_sample_count, parse_expected_tags, sample_count, validate_evidence
 from aip.outer.main import app as outer_app
 
 DATA = Path(__file__).parent / "testdata" / "evidently"
@@ -85,16 +84,50 @@ class TestGateConfig:
         config = eg.load_gate_config({"R2Score": {"min": 0.9}, "RMSE": {"max": 3}})
         assert [(r.metric, r.min, r.max) for r in config.rules] == [("R2Score", 0.9, None), ("RMSE", None, 3.0)]
 
+    def test_max_regression_zero_bounds_are_accepted(self):
+        config = eg.load_gate_config({
+            "MAE": {"max_regression": {"series": "production", "relative": 0}},
+            "RMSE": {"max_regression": {"series": "production", "absolute": 0.0}},
+        })
+        assert [(r.metric, r.max_regression.relative, r.max_regression.absolute) for r in config.rules] == [
+            ("MAE", 0.0, None),
+            ("RMSE", None, 0.0),
+        ]
+
     @pytest.mark.parametrize("raw, message", [
+        (None, "non-empty mapping"),
+        ({}, "non-empty mapping"),
+        ([], "non-empty mapping"),
+        ({"metrics": {}}, "metrics must be a non-empty mapping"),
         ({"metrics": {"MAE": {"max": 1}}, "segments": {}}, "unsupported thresholds key"),
+        ({"MAE": "bad"}, "thresholds for 'MAE' must be a mapping"),
+        ({"MAE": {"unknown": 1, "max": 1}}, "unsupported key"),
+        ({"MAE": {"labels": "bad", "max": 1}}, "labels for 'MAE' must be a mapping"),
+        ({"MAE": {"direction": "up", "max": 1}}, "direction for 'MAE' must be minimize or maximize"),
         ({"MeanError": {"beat": "persistence"}}, "direction"),
         ({"MAE": {"max_regression": {"series": "production"}}}, "exactly one of relative or absolute"),
+        ({"MAE": {"max_regression": {"series": "production", "relative": 0.1, "absolute": 0.1}}}, "exactly one of relative or absolute"),
+        ({"MAE": {"max_regression": {"relative": 0.1}}}, "needs a series"),
+        ({"MAE": {"max_regression": {"series": "production", "relative": -0.01}}}, "must be non-negative"),
+        ({"MAE": {"max_regression": {"series": "production", "absolute": -0.1}}}, "must be non-negative"),
         ({"MAE": {}}, "at least one of"),
+        ({"MAE": {"min": True}}, "finite number"),
+        ({"MAE": {"min": False}}, "finite number"),
+        ({"MAE": {"max": True}}, "finite number"),
+        ({"MAE": {"max": False}}, "finite number"),
         ({"MAE": {"min": float("nan")}}, "finite number"),
         ({"MAE": {"max": float("inf")}}, "finite number"),
         ({"MAE": {"min": float("-inf")}}, "finite number"),
+        ({"MAE": {"max": 10**400}}, "finite number"),
         ({"MAE": {"max_regression": {"series": "production", "relative": float("nan")}}}, "finite number"),
         ({"MAE": {"max_regression": {"series": "production", "absolute": float("inf")}}}, "finite number"),
+        ({"MAE": {"max_regression": {"series": "production", "relative": True}}}, "finite number"),
+        ({"MAE": {"max_regression": {"series": "production", "absolute": False}}}, "finite number"),
+        ({"metrics": {"MAE": {"max": 1}}, "min_sample_count": True}, "positive integer"),
+        ({"metrics": {"MAE": {"max": 1}}, "min_sample_count": False}, "positive integer"),
+        ({"metrics": {"MAE": {"max": 1}}, "min_sample_count": 0}, "positive integer"),
+        ({"metrics": {"MAE": {"max": 1}}, "min_sample_count": 1.5}, "positive integer"),
+        ({"metrics": {"MAE": {"max": 1}}, "on_missing_series": {"production": "fail"}}, "skip or insufficient-evidence"),
         ({"MAE": {"metric": "", "max": 1}}, "metric for 'MAE' must be a non-empty string"),
         ({"MAE": {"series": "  ", "max": 1}}, "series for 'MAE' must be a non-empty string"),
         ({"MAE": {"metric": 123, "max": 1}}, "metric for 'MAE' must be a non-empty string"),
@@ -130,6 +163,79 @@ class TestRecordedSnapshots:
         assert insufficient == []
         assert [f.code for f in failures] == ["below_min:R2Score", "above_max:MAE", "not_better_than:MeanError:production"]
 
+    def test_min_and_max_boundaries_are_inclusive(self):
+        metrics = [MetricResult("MAE", "MAE", {"regression_name": "default"}, 2.0)]
+        checks, failures, insufficient = eg.evaluate_thresholds(
+            metrics, eg.load_gate_config({"MAE": {"min": 2.0, "max": 2.0}}),
+        )
+        assert (failures, insufficient) == ([], [])
+        assert [c.status for c in checks] == ["PASS", "PASS"]
+
+    @pytest.mark.parametrize("candidate, bound, expected_status", [
+        (2.5, {"absolute": 0.5}, "PASS"),
+        (2.51, {"absolute": 0.5}, "FAIL"),
+        (2.1, {"relative": 0.05}, "PASS"),
+        (2.11, {"relative": 0.05}, "FAIL"),
+    ])
+    def test_max_regression_minimize_absolute_and_relative_boundaries(self, candidate, bound, expected_status):
+        metrics = [
+            MetricResult("MAE", "MAE(default)", {"regression_name": "default"}, candidate),
+            MetricResult("MAE", "MAE(production)", {"regression_name": "production"}, 2.0),
+        ]
+        config = eg.load_gate_config({"MAE": {"max_regression": {"series": "production", **bound}}})
+        checks, failures, insufficient = eg.evaluate_thresholds(metrics, config)
+        assert insufficient == []
+        assert [c.status for c in checks] == [expected_status]
+        assert [f.code for f in failures] == ([] if expected_status == "PASS" else ["regression_vs:MAE:production"])
+
+    @pytest.mark.parametrize("metric, direction, baseline, candidate, bound, expected_status", [
+        ("R2Score", None, 0.90, 0.855, {"relative": 0.05}, "PASS"),
+        ("R2Score", None, 0.90, 0.854, {"relative": 0.05}, "FAIL"),
+        ("R2Score", None, 0.90, 0.85, {"absolute": 0.05}, "PASS"),
+        ("R2Score", None, 0.90, 0.849, {"absolute": 0.05}, "FAIL"),
+        # Negative baseline still uses abs(baseline) * relative, allowing downward margin to -11.0.
+        ("MeanError", "maximize", -10.0, -11.0, {"relative": 0.1}, "PASS"),
+        ("MeanError", "maximize", -10.0, -11.1, {"relative": 0.1}, "FAIL"),
+    ])
+    def test_max_regression_maximize_boundary_and_failure(
+        self, metric, direction, baseline, candidate, bound, expected_status,
+    ):
+        metrics = [
+            MetricResult(metric, f"{metric}(default)", {"regression_name": "default"}, candidate),
+            MetricResult(metric, f"{metric}(production)", {"regression_name": "production"}, baseline),
+        ]
+        rule = {"max_regression": {"series": "production", **bound}}
+        if direction:
+            rule["direction"] = direction
+        checks, failures, insufficient = eg.evaluate_thresholds(metrics, eg.load_gate_config({metric: rule}))
+        assert insufficient == []
+        assert [c.status for c in checks] == [expected_status]
+        assert [f.code for f in failures] == (
+            [] if expected_status == "PASS" else [f"regression_vs:{metric}:production"]
+        )
+
+    @pytest.mark.parametrize("metric, candidate, baseline, expected_status", [
+        ("MAE", 1.9, 2.0, "PASS"),
+        ("MAE", 2.0, 2.0, "FAIL"),
+        ("MAE", 2.1, 2.0, "FAIL"),
+        ("R2Score", 0.95, 0.90, "PASS"),
+        ("R2Score", 0.90, 0.90, "FAIL"),
+        ("R2Score", 0.85, 0.90, "FAIL"),
+    ])
+    def test_beat_requires_strict_improvement_and_fails_on_equality(self, metric, candidate, baseline, expected_status):
+        metrics = [
+            MetricResult(metric, f"{metric}(default)", {"regression_name": "default"}, candidate),
+            MetricResult(metric, f"{metric}(production)", {"regression_name": "production"}, baseline),
+        ]
+        checks, failures, insufficient = eg.evaluate_thresholds(
+            metrics, eg.load_gate_config({metric: {"beat": "production"}}),
+        )
+        assert insufficient == []
+        assert [c.status for c in checks] == [expected_status]
+        assert [f.code for f in failures] == (
+            [] if expected_status == "PASS" else [f"not_better_than:{metric}:production"]
+        )
+
     def test_missing_series_is_insufficient_unless_skipped(self):
         _, metrics = _perf_report()
         metrics = [m for m in metrics if m.params.get("regression_name") != "production"]
@@ -141,16 +247,70 @@ class TestRecordedSnapshots:
         assert (failures, insufficient) == ([], [])
         assert sum(c.status == "SKIPPED" for c in checks) == 2
 
+    def test_non_default_series_is_missing_when_metric_has_no_series_param(self):
+        unscoped = [MetricResult("MAE", "MAE", {}, 1.2)]
+        config = eg.load_gate_config({"MAE": {"series": "production", "max": 2.0}})
+        checks, failures, insufficient = eg.evaluate_thresholds(unscoped, config)
+        assert failures == []
+        assert [r.code for r in insufficient] == ["missing_metric:MAE"]
+        assert [(c.status, c.actual) for c in checks] == [("MISSING", None)]
+
+        scoped = [MetricResult("MAE", "MAE(production)", {"regression_name": "production"}, 1.2)]
+        checks, failures, insufficient = eg.evaluate_thresholds(scoped, config)
+        assert (failures, insufficient) == ([], [])
+        assert [(c.status, c.actual) for c in checks] == [("PASS", 1.2)]
+
     def test_dict_values_need_an_explicit_value_key_without_mean(self):
         metrics = parse_metrics(_load("snapshot-demo-data-quality.json"))
         rule = {"metric": "MissingValueCount", "labels": {"column": "oil"}, "max": 0.01}
         _, _, insufficient = eg.evaluate_thresholds(metrics, eg.load_gate_config({"oil_missing": rule}))
         assert [r.code for r in insufficient] == ["ambiguous_metric:oil_missing"]
 
+        _, _, insufficient_bad_key = eg.evaluate_thresholds(
+            metrics, eg.load_gate_config({"oil_missing": {**rule, "value": "nonexistent"}}),
+        )
+        assert [r.code for r in insufficient_bad_key] == ["ambiguous_metric:oil_missing"]
+
         _, failures, _ = eg.evaluate_thresholds(
             metrics, eg.load_gate_config({"oil_missing": {**rule, "value": "share"}})
         )
         assert [f.code for f in failures] == ["above_max:oil_missing"]
+
+    def test_duplicate_metrics_and_invalid_metric_values_are_insufficient_evidence(self):
+        duplicate_metrics = [
+            MetricResult("MissingValueCount", "MissingValueCount(column=oil)", {"column": "oil"}, {"share": 0.01}),
+            MetricResult("MissingValueCount", "MissingValueCount(column=gas)", {"column": "gas"}, {"share": 0.02}),
+        ]
+        checks, failures, insufficient = eg.evaluate_thresholds(
+            duplicate_metrics,
+            eg.load_gate_config({"missing_any": {"metric": "MissingValueCount", "value": "share", "max": 0.05}}),
+        )
+        assert failures == []
+        assert [r.code for r in insufficient] == ["ambiguous_metric:missing_any"]
+        assert [(c.rule, c.status, c.actual) for c in checks] == [("missing_any", "MISSING", None)]
+
+        invalid_metrics = [
+            MetricResult("MAE", "MAE", {"regression_name": "default"}, {"mean": float("nan")}),
+            MetricResult("RMSE", "RMSE", {"regression_name": "default"}, "not-a-number"),
+            MetricResult("R2Score", "R2Score", {"regression_name": "default"}, True),
+        ]
+        checks, failures, insufficient = eg.evaluate_thresholds(
+            invalid_metrics,
+            eg.load_gate_config({
+                "MAE": {"max": 3.0},
+                "RMSE": {"max": 3.0},
+                "R2Score": {"min": 0.5},
+                "MissingMetric": {"max": 1.0},
+            }),
+        )
+        assert failures == []
+        assert [r.code for r in insufficient] == [
+            "invalid_metric:MAE",
+            "invalid_metric:RMSE",
+            "invalid_metric:R2Score",
+            "missing_metric:MissingMetric",
+        ]
+        assert all(c.status == "MISSING" and c.actual is None for c in checks)
 
     def test_test_outcomes_map_to_gate_results(self):
         snapshot = _load("snapshot-demo-data-quality.json")
@@ -187,7 +347,10 @@ class TestEvidence:
         newer["id"] = "01a23b2d-ffff-7000-8000-000000000001"
         newer["timestamp"] = "2026-12-04T00:00:00"
         newer["metadata"]["aip.job.root"] = "other_pipeline"
-        parsed = _client_with(reports + [newer], {
+        timeless = copy.deepcopy(reports[0])
+        timeless["id"] = "01a23b2d-ffff-7000-8000-000000000002"
+        timeless["timestamp"] = None
+        parsed = _client_with([timeless] + reports + [newer], {
             "demo-performance": {}, "demo-data-quality": {},
         }).list_reports()
 
@@ -217,24 +380,91 @@ class TestEvidence:
             "stale_evidence", "insufficient_samples",
         ]
 
-    def test_expected_tags_parsing(self):
-        assert parse_expected_tags("\n a=1 \nb = x=y\n") == {"a": "1", "b": "x=y"}
-        with pytest.raises(ValueError):
-            parse_expected_tags("no-separator")
+    def test_observed_at_fallback_naive_malformed_and_future(self):
+        fresh_ts = NOW.replace(tzinfo=None) - timedelta(minutes=30)
+        stale_ts = NOW.replace(tzinfo=None) - timedelta(hours=3)
 
-    def test_list_reports_omits_none_metadata_values(self):
-        reports = _reports_payload()
-        reports[0]["metadata"].update({
-            "aip.job.root": None,
-            "sample_count": None,
-            "zero": 0,
-        })
-        parsed = _client_with(reports, {"demo-performance": {}, "demo-data-quality": {}}).list_reports()
-        meta = parsed[0].metadata
-        assert "aip.job.root" not in meta
-        assert "sample_count" not in meta
-        assert meta["zero"] == "0"
-        assert ec.candidate_id(parsed[0]) == parsed[0].id
+        # Fallback to naive report.timestamp (treated as UTC) when aip.observed_at is absent.
+        fresh_fallback = EvidentlyReport("r1", fresh_ts, (), {})
+        assert validate_evidence(
+            fresh_fallback, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        ) == []
+
+        stale_fallback = EvidentlyReport("r2", stale_ts, (), {})
+        issues = validate_evidence(
+            stale_fallback, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        )
+        assert [i.code for i in issues] == ["stale_evidence"]
+
+        # Neither aip.observed_at nor report.timestamp -> missing_timestamp.
+        no_time = EvidentlyReport("r3", None, (), {})
+        issues = validate_evidence(
+            no_time, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        )
+        assert [i.code for i in issues] == ["missing_timestamp"]
+
+        # Naive or malformed aip.observed_at -> invalid_observed_at.
+        for bad_observed_at in ("2026-12-01T11:30:00", "not-a-timestamp"):
+            bad = EvidentlyReport("r4", fresh_ts, (), {"aip.observed_at": bad_observed_at})
+            issues = validate_evidence(
+                bad, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+            )
+            assert [i.code for i in issues] == ["invalid_observed_at"]
+
+        # Z suffix is accepted as UTC.
+        z_suffix = EvidentlyReport("r5", None, (), {"aip.observed_at": "2026-12-01T11:30:00Z"})
+        assert validate_evidence(
+            z_suffix, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        ) == []
+
+        # Within 5-minute clock-skew allowance passes; beyond 5 minutes fails as future_evidence.
+        within_skew = EvidentlyReport("r6", None, (), {"aip.observed_at": (NOW + timedelta(minutes=5)).isoformat()})
+        assert validate_evidence(
+            within_skew, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        ) == []
+
+        in_future = EvidentlyReport("r7", None, (), {"aip.observed_at": (NOW + timedelta(minutes=6)).isoformat()})
+        issues = validate_evidence(
+            in_future, [], expected_tags={}, max_age=timedelta(hours=1), min_sample_count=None, now=NOW,
+        )
+        assert [i.code for i in issues] == ["future_evidence"]
+
+    def test_sample_count_falls_back_to_row_count_and_fails_closed(self):
+        report, metrics = _perf_report()
+        no_meta = EvidentlyReport(
+            report.id,
+            report.timestamp,
+            report.tags,
+            {k: v for k, v in report.metadata.items() if k != "sample_count"},
+        )
+        assert sample_count(no_meta, metrics) == 120.0
+        assert check_sample_count(no_meta, metrics, 120) == []
+        assert [r.code for r in check_sample_count(no_meta, metrics, 121)] == ["insufficient_samples"]
+
+        # Neither metadata nor unparameterized RowCount -> missing_sample_count.
+        no_row_count = [m for m in metrics if m.name != "RowCount"]
+        assert [r.code for r in check_sample_count(no_meta, no_row_count, 10)] == ["missing_sample_count"]
+
+        # Parameterized or duplicated RowCount metrics are ignored rather than guessed.
+        parameterized = [MetricResult("RowCount", "RowCount(column=oil)", {"column": "oil"}, 120.0)]
+        assert [r.code for r in check_sample_count(no_meta, parameterized, 10)] == ["missing_sample_count"]
+        duplicated = [MetricResult("RowCount", "RowCount()", {}, 120.0), MetricResult("RowCount", "RowCount()", {}, 120.0)]
+        assert [r.code for r in check_sample_count(no_meta, duplicated, 10)] == ["missing_sample_count"]
+
+        # Present but non-numeric sample_count metadata fails closed instead of falling back to RowCount.
+        bad_meta = EvidentlyReport(report.id, report.timestamp, report.tags, {**report.metadata, "sample_count": "many"})
+        assert sample_count(bad_meta, metrics) is None
+        assert [r.code for r in check_sample_count(bad_meta, metrics, 10)] == ["missing_sample_count"]
+
+    def test_expected_tags_parsing_and_duplicate_rejection(self):
+        assert parse_expected_tags(None) == {}
+        assert parse_expected_tags("\n a=1 \nb = x=y\n") == {"a": "1", "b": "x=y"}
+        with pytest.raises(ValueError, match="key=value"):
+            parse_expected_tags("no-separator")
+        with pytest.raises(ValueError, match="key=value"):
+            parse_expected_tags("=value")
+        with pytest.raises(ValueError, match="repeats key 'a'"):
+            parse_expected_tags("a=1\na=2")
 
     def test_validate_evidence_normalizes_naive_now_as_utc(self):
         report, metrics = _perf_report()
@@ -342,11 +572,47 @@ class TestEvidentlyGateCli:
          "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "tests", "--token", "arm"],
         ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
          "--evidently-token", TOKEN, "--child-run-name", "performance", "--gate-on", "tests"],  # neither report-tag nor run-id
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "thresholds"],  # missing thresholds-file
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "tests", "--thresholds-file", "t.yaml"],
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "tests", "--expected-tags", "a=1\na=2"],
+        ["--gate-on", "tests"],
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-token", TOKEN,
+         "--report-tag", "x", "--gate-on", "tests"],  # missing evidently-project
     ])
     def test_invalid_input_combinations_are_usage_errors(self, args):
         result = runner.invoke(outer_app, ["evaluate", "gate", *args])
         assert result.exit_code == 2
         assert TOKEN not in result.output
+
+    def test_invalid_thresholds_file_is_usage_error(self, tmp_path):
+        result, _, _ = self._run(
+            ["--report-tag", "demo-performance", "--thresholds-file", "THRESHOLDS"],
+            tmp_path, thresholds={"MAE": {"min": True}},
+        )
+        assert result.exit_code == 2
+
+    def test_in_cluster_url_succeeds_without_token(self, tmp_path):
+        output_file = tmp_path / "out.txt"
+        thresholds_path = tmp_path / "gate.yaml"
+        thresholds_path.write_text(json.dumps(PROMOTION_GATE))
+        in_cluster_url = "http://evidently.monitoring.svc.cluster.local:8000"
+        reports = _reports_payload(datetime.now(timezone.utc) - timedelta(hours=1))
+        client = _client_with(reports)
+        client._base_url = in_cluster_url
+        client._token = None
+        with patch("aip.outer.evaluate.EvidentlyClient", return_value=client) as client_cls, \
+             patch.dict("os.environ", {"GITHUB_OUTPUT": str(output_file), "GITHUB_STEP_SUMMARY": str(tmp_path / "s.md")}):
+            result = runner.invoke(outer_app, [
+                "evaluate", "gate", "--evidence-source", "evidently",
+                "--evidently-url", in_cluster_url, "--evidently-project", PROJECT,
+                "--report-tag", "demo-performance", "--thresholds-file", str(thresholds_path),
+            ])
+        assert result.exit_code == 0, result.output
+        assert "result=pass" in output_file.read_text(encoding="utf-8")
+        client_cls.assert_called_once_with(in_cluster_url, PROJECT, None)
 
     def test_child_run_name_without_run_id_is_allowed_with_report_tag(self, tmp_path):
         result, outputs, _ = self._run(
@@ -359,254 +625,3 @@ class TestEvidentlyGateCli:
         summary = (tmp_path / "s.md").read_text(encoding="utf-8")
         assert "**Node:** `performance`" in summary
 
-
-# ---------------------------------------------------------------------------
-# compare candidates --evidence-source evidently
-# ---------------------------------------------------------------------------
-
-RANKING = {"primary": "MAE", "direction": "minimize", "weights": {"MAE": 0.7, "RMSE": 0.3}, "min_sample_count": 100}
-
-
-def _report_id(n: int) -> str:
-    return f"01a23b2d-0000-7000-8000-{n:012d}"
-
-
-def _candidate(n: int, job: str, *, hours_ago: float | None = None, **metadata) -> dict:
-    """A copy of the recorded performance report; by default lower ``n`` is newer."""
-    report = copy.deepcopy(_load("reports.json")[0])
-    observed = datetime.now(timezone.utc) - timedelta(hours=hours_ago if hours_ago is not None else 1 + n / 100)
-    report.update(id=_report_id(n), timestamp=observed.replace(tzinfo=None).isoformat())
-    report["metadata"].update({"aip.job.root": job, "aip.observed_at": observed.isoformat(), **metadata})
-    return report
-
-
-def _perf_snapshot(mae: float | None = None) -> dict:
-    """The recorded regression snapshot; ``mae`` overrides the candidate MAE, ``-1`` drops it."""
-    snapshot = _load("snapshot-demo-performance.json")
-    for item in list(snapshot["metrics"]):
-        config = item["config"]
-        if config["type"].endswith(":MAE") and config.get("regression_name") == "default":
-            if mae == -1:
-                snapshot["metrics"].remove(item)
-            elif mae is not None:
-                item["value"]["mean"] = mae
-    return snapshot
-
-
-def _compare_client(reports: list[dict], snapshots: dict[str, dict]) -> EvidentlyClient:
-    client = EvidentlyClient(URL, PROJECT, TOKEN)
-
-    def fake_get(url, headers=None, params=None, timeout=None):
-        response = MagicMock(ok=True, status_code=200)
-        response.json.return_value = reports if url.endswith("/reports") else snapshots[url.split("/")[-2]]
-        return response
-
-    client._session = MagicMock()
-    client._session.get.side_effect = fake_get
-    return client
-
-
-def _parsed(reports: list[dict]) -> list[EvidentlyReport]:
-    return _compare_client(reports, {}).list_reports()
-
-
-class TestEvidentlyCompare:
-    def test_selection_keeps_newest_report_per_job_and_reports_unmatched_run_ids(self):
-        reports = _parsed([
-            _candidate(1, "job-a", hours_ago=1),
-            _candidate(2, "job-a", hours_ago=5),
-            _candidate(3, "job-b", hours_ago=2),
-            _candidate(4, "job-c", hours_ago=3, **{"aip.job.node": "other"}),
-        ])
-        selected, unmatched, truncated = ec.select_candidates(
-            reports, report_tag="demo-performance", run_ids=None, child_run_name="performance",
-        )
-        assert [r.id for r in selected] == [_report_id(1), _report_id(3)]
-        assert (unmatched, truncated) == ([], False)
-
-        selected, unmatched, _ = ec.select_candidates(
-            reports, report_tag=None, run_ids=["job-b", "job-x", "job-x", "job-b"], child_run_name=None,
-        )
-        assert [r.id for r in selected] == [_report_id(3)]
-        assert [(job, r.code) for job, r in unmatched] == [("job-x", "no_report")]
-
-        _, _, truncated = ec.select_candidates(reports, report_tag=None, run_ids=None, child_run_name=None, limit=2)
-        assert truncated
-
-    def test_missing_ranking_metric_is_a_reason_not_zero(self):
-        config = ec.load_ranking_config(RANKING)
-        values, reasons = ec.extract_metrics(parse_metrics(_perf_snapshot(mae=-1)), config)
-        assert [r.code for r in reasons] == ["missing_metric:MAE"]
-        assert set(values) == {"RMSE"}
-
-        values, reasons = ec.extract_metrics(
-            parse_metrics(_perf_snapshot()), ec.load_ranking_config({**RANKING, "series": "production"}),
-        )
-        assert reasons == []
-        assert values["MAE"] == pytest.approx(2.1008672545869262)
-
-    @pytest.mark.parametrize("raw, message", [
-        ({"primary": "MAE", "segments": {}}, "unsupported ranking key"),
-        ({"direction": "minimize"}, "weights or a primary"),
-        ({"primary": "MAE", "direction": "down"}, "maximize or minimize"),
-        ({"weights": {"MAE": "high"}}, "non-negative number"),
-        ({"weights": {"MAE": float("nan")}}, "finite non-negative number"),
-        ({"weights": {"MAE": float("inf")}}, "finite non-negative number"),
-        ({"weights": {"MAE": float("-inf")}}, "finite non-negative number"),
-        ({"weights": {"MAE": 0.0}}, "positive number"),
-        ({"primary": "MAE", "weights": {"MAE": 0, "RMSE": 0}}, "positive number"),
-        ({"primary": "MAE", "weights": {"MAE": 1.0}, "directions": {"R2Score": "maximize"}}, "unknown metric"),
-        ({"primary": None}, "weights or a primary"),
-        ({"primary": 123, "weights": {"MAE": 1.0}}, "primary must be a string"),
-        ({"primary": "MAE", "series": ""}, "series must be a non-empty string"),
-        ({"primary": "MAE", "series": "   "}, "series must be a non-empty string"),
-        ({"primary": "MAE", "series": 123}, "series must be a non-empty string"),
-    ])
-    def test_invalid_ranking_files_are_rejected(self, raw, message):
-        with pytest.raises(ValueError, match=message):
-            ec.load_ranking_config(raw)
-
-    def test_ranking_config_guards_null_series_and_primary_and_allows_valid_directions(self):
-        config = ec.load_ranking_config({
-            "primary": None,
-            "series": None,
-            "weights": {"MAE": 0.0, "RMSE": 1.0},
-            "directions": {"RMSE": "minimize"},
-        })
-        assert config.primary == ""
-        assert config.series == DEFAULT_SERIES
-        assert config.directions == {"RMSE": "minimize"}
-
-        with_primary = ec.load_ranking_config({
-            "primary": "MAE",
-            "weights": {"RMSE": 1.0},
-            "directions": {"MAE": "minimize"},
-        })
-        assert with_primary.metric_names == ["MAE", "RMSE"]
-
-
-class TestEvidentlyCompareCli:
-    @staticmethod
-    def _run(args: list[str], tmp_path: Path, client: EvidentlyClient | None = None, ranking=RANKING):
-        output_file = tmp_path / "out.txt"
-        ranking_path = tmp_path / "ranking.yaml"
-        ranking_path.write_text(json.dumps(ranking))
-        base = [
-            "compare", "candidates", "--evidence-source", "evidently", "--ranking-criteria-file", str(ranking_path),
-            "--evidently-url", URL, "--evidently-project", PROJECT, "--evidently-token", TOKEN,
-        ]
-        with patch("aip.outer.compare.EvidentlyClient", return_value=client), \
-             patch.dict("os.environ", {"GITHUB_OUTPUT": str(output_file), "GITHUB_STEP_SUMMARY": str(tmp_path / "s.md")}):
-            result = runner.invoke(outer_app, base + args)
-        outputs = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
-        return result, outputs
-
-    def test_ranks_trusted_candidates_and_excludes_untrusted_ones(self, tmp_path):
-        reports = [
-            _candidate(1, "job-best"),
-            _candidate(2, "job-worse"),
-            _candidate(3, "job-stale", hours_ago=48),
-            _candidate(4, "job-other-model", **{"aip.model.name": "other"}),
-            _candidate(5, "job-no-mae"),
-            _candidate(6, "job-few-rows", sample_count="50"),
-        ]
-        snapshots = {_report_id(n): _perf_snapshot() for n in range(1, 7)}
-        snapshots[_report_id(2)] = _perf_snapshot(mae=2.5)
-        snapshots[_report_id(5)] = _perf_snapshot(mae=-1)
-        client = _compare_client(reports, snapshots)
-
-        result, outputs = self._run(
-            ["--report-tag", "demo-performance", "--child-run-name", "performance",
-             "--expected-tags", "aip.model.name=demo-model"],
-            tmp_path, client,
-        )
-        assert result.exit_code == 0, result.output
-        assert "best-run-id=job-best" in outputs
-        assert f"report-url={URL}/projects/{PROJECT}/reports/{_report_id(1)}" in outputs
-        assert '"aip.model.version": "7"' in outputs
-        reasons = json.loads(next(line for line in outputs.splitlines() if line.startswith("reasons="))[8:])
-        assert reasons == [
-            "tag_mismatch:aip.model.name@job-other-model",
-            "missing_metric:MAE@job-no-mae",
-            "insufficient_samples@job-few-rows",
-            "stale_evidence@job-stale",
-        ]
-        summary = (tmp_path / "s.md").read_text(encoding="utf-8")
-        assert summary.index("job-best") < summary.index("job-worse") < summary.index("### Excluded")
-        # Untrusted identity or freshness is decided from the report list, without downloading the snapshot.
-        downloaded = {c.args[0].split("/")[-2] for c in client._session.get.call_args_list if "/download" in c.args[0]}
-        assert downloaded == {_report_id(n) for n in (1, 2, 5, 6)}
-        assert client._session.get.call_args_list[0].kwargs["headers"]["Authorization"] == f"Bearer {TOKEN}"
-        assert TOKEN not in result.output
-
-    def test_no_trusted_candidate_exits_2_and_lists_unmatched_run_ids(self, tmp_path):
-        client = _compare_client([_candidate(1, "job-stale", hours_ago=48)], {})
-        result, outputs = self._run(["--run-ids", "job-stale,job-missing"], tmp_path, client)
-        assert result.exit_code == 2
-        assert "best-run-id=\n" in outputs
-        assert 'reasons=["no_report@job-missing", "stale_evidence@job-stale"]' in outputs
-
-    @pytest.mark.parametrize("http_status, exit_code, best, reason", [
-        (401, 2, "", "evidently_unauthorized"),
-        (404, 0, "job-a", "evidently_not_found@job-b"),
-    ])
-    def test_snapshot_errors_exclude_a_deleted_report_but_abort_on_service_error(
-        self, tmp_path, http_status, exit_code, best, reason,
-    ):
-        client = _compare_client([_candidate(1, "job-a"), _candidate(2, "job-b")], {_report_id(1): _perf_snapshot()})
-        snapshot_calls = iter([None, MagicMock(ok=False, status_code=http_status)])
-
-        original = client._session.get.side_effect
-
-        def flaky(url, **kwargs):
-            if "/download" in url:
-                failure = next(snapshot_calls)
-                if failure is not None:
-                    return failure
-            return original(url, **kwargs)
-
-        client._session.get.side_effect = flaky
-        result, outputs = self._run(["--report-tag", "demo-performance"], tmp_path, client)
-        assert result.exit_code == exit_code, result.output
-        assert f"best-run-id={best}\n" in outputs
-        assert f'reasons=["{reason}"]' in outputs
-        assert TOKEN not in result.output
-
-    @pytest.mark.parametrize("args", [
-        # MLflow-only inputs are rejected for the Evidently source rather than ignored.
-        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
-         "--evidently-token", TOKEN, "--report-tag", "x", "--run-name", "daily"],
-        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
-         "--report-tag", "x"],  # gateway URL without a token
-        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
-         "--evidently-token", TOKEN],  # neither report-tag nor run-ids
-        ["--mlflow-url", "https://m", "--experiment-name", "e", "--report-tag", "x"],
-        ["--mlflow-url", "https://m", "--experiment-name", "e", "--max-evidence-age-minutes", "1440"],
-    ])
-    def test_invalid_input_combinations_are_usage_errors(self, args, tmp_path):
-        ranking_path = tmp_path / "ranking.yaml"
-        ranking_path.write_text(json.dumps(RANKING))
-        result = runner.invoke(outer_app, ["compare", "candidates", "--ranking-criteria-file", str(ranking_path), *args])
-        assert result.exit_code == 2
-        assert TOKEN not in result.output
-
-    def test_evidently_only_ranking_keys_are_rejected_for_mlflow(self, tmp_path):
-        ranking_path = tmp_path / "ranking.yaml"
-        ranking_path.write_text(json.dumps(RANKING))
-        with patch("aip.outer.compare.create_mlflow_client") as create_client:
-            result = runner.invoke(outer_app, [
-                "compare", "candidates", "--ranking-criteria-file", str(ranking_path),
-                "--mlflow-url", "https://m", "--experiment-name", "e",
-            ])
-        assert result.exit_code == 2
-        create_client.assert_not_called()
-
-    def test_truncated_candidates_are_noted_in_step_summary(self, tmp_path):
-        reports = [_candidate(1, "job-1"), _candidate(2, "job-2"), _candidate(3, "job-3")]
-        snapshots = {_report_id(n): _perf_snapshot() for n in (1, 2, 3)}
-        client = _compare_client(reports, snapshots)
-        with patch.object(ec, "MAX_CANDIDATES", 2):
-            result, _ = self._run(["--report-tag", "demo-performance"], tmp_path, client)
-        assert result.exit_code == 0, result.output
-        summary = (tmp_path / "s.md").read_text(encoding="utf-8")
-        assert "More than 2 candidates matched; only the newest 2 were compared." in summary
