@@ -248,7 +248,7 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 | `run-id` | Single MLFlow run ID. For `evaluate gate`, the run to evaluate, or the parent run when `child-run-name` is also supplied. | No |
 | `run-ids` | Comma-separated list of run IDs for `compare candidates`. With `evidence-source: evidently`, matched against the `aip.job.root` report metadata. | No |
 | `run-name` | Filter `compare candidates` to runs with this exact display name (`mlflow.runName` tag). Ignored when `run-ids` is also supplied. MLflow only. | No |
-| `child-run-name` | Exact MLflow/Studio display name of a child run. For `compare candidates`, filters children under parents selected by `run-name` (ignored when `run-ids` is supplied), or matches `aip.job.node` with Evidently. For `evaluate gate`, selects which child of `run-id` to evaluate. | No |
+| `child-run-name` | Exact MLflow/Studio display name of a child run. For `compare candidates`, filters children under parents selected by `run-name` (ignored when `run-ids` is supplied). For `evaluate gate` (MLflow), selects which child of `run-id` to evaluate. With `evidence-source: evidently`, matches `aip.job.node` on both commands and may be paired with `report-tag` even without `run-id` / `run-ids`. | No |
 
 ### Config files
 

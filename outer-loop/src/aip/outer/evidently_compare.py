@@ -8,6 +8,7 @@ metadata (or by its report ID when that tag is absent).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -63,14 +64,41 @@ def load_ranking_config(raw: Any) -> RankingConfig:
     weights = raw.get("weights") or {}
     if not isinstance(weights, dict):
         raise ValueError("weights must be a mapping")
+    parsed_weights: dict[str, float] = {}
     for name, weight in weights.items():
-        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight < 0:
-            raise ValueError(f"weight for {name!r} must be a non-negative number")
-    primary = str(raw.get("primary") or "")
-    if not weights and not primary:
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+            raise ValueError(f"weight for {name!r} must be a finite non-negative number")
+        try:
+            numeric_weight = float(weight)
+        except OverflowError:
+            raise ValueError(f"weight for {name!r} must be a finite non-negative number") from None
+        if not math.isfinite(numeric_weight) or numeric_weight < 0:
+            raise ValueError(f"weight for {name!r} must be a finite non-negative number")
+        parsed_weights[str(name)] = numeric_weight
+
+    raw_primary = raw.get("primary")
+    if raw_primary is None:
+        primary = ""
+    elif isinstance(raw_primary, str):
+        primary = raw_primary.strip()
+    else:
+        raise ValueError("primary must be a string")
+
+    if not parsed_weights and not primary:
         raise ValueError("ranking criteria need weights or a primary metric")
-    if not weights:
-        weights = {primary: 1.0}
+    if not parsed_weights:
+        parsed_weights = {primary: 1.0}
+    total_weight = sum(parsed_weights.values())
+    if not math.isfinite(total_weight) or total_weight <= 0:
+        raise ValueError("weights must sum to a finite positive number")
+
+    raw_series = raw.get("series")
+    if raw_series is None:
+        series = DEFAULT_SERIES
+    elif isinstance(raw_series, str) and raw_series.strip():
+        series = raw_series.strip()
+    else:
+        raise ValueError("series must be a non-empty string")
 
     min_samples = raw.get("min_sample_count")
     if min_samples is not None and (
@@ -78,14 +106,20 @@ def load_ranking_config(raw: Any) -> RankingConfig:
     ):
         raise ValueError("min_sample_count must be a positive integer")
 
-    return RankingConfig(
-        weights={str(k): float(v) for k, v in weights.items()},
+    config = RankingConfig(
+        weights=parsed_weights,
         direction=direction,
         primary=primary,
         directions={str(k): str(v) for k, v in directions.items()},
-        series=str(raw.get("series", DEFAULT_SERIES)),
+        series=series,
         min_sample_count=min_samples,
     )
+    unknown_directions = sorted(set(config.directions) - set(config.metric_names))
+    if unknown_directions:
+        raise ValueError(
+            f"directions reference unknown metric(s): {', '.join(unknown_directions)}"
+        )
+    return config
 
 
 def candidate_id(report: EvidentlyReport) -> str:
@@ -105,7 +139,8 @@ def select_candidates(
     Only the newest matching report per ``aip.job.root`` is kept, so a re-published
     evaluation of the same job does not compete with itself.
     """
-    wanted = set(run_ids or ())
+    unique_run_ids = list(dict.fromkeys(run_ids or ()))
+    wanted = set(unique_run_ids)
     matches = newest_first([
         report for report in reports
         if (not report_tag or report_tag in report.tags)
@@ -122,7 +157,7 @@ def select_candidates(
 
     unmatched = [
         (run_id, Reason("no_report", f"no Evidently report matches job {run_id!r}"))
-        for run_id in (run_ids or ()) if run_id not in seen
+        for run_id in unique_run_ids if run_id not in seen
     ]
     return candidates[:limit], unmatched, len(candidates) > limit
 

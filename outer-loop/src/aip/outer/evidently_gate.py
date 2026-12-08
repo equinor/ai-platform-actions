@@ -7,6 +7,7 @@ snapshots. Results are ``pass`` | ``warning`` | ``fail`` | ``insufficient-eviden
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -96,8 +97,14 @@ class GateOutcome:
 
 def _number(value: Any, where: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{where} must be a number")
-    return float(value)
+        raise ValueError(f"{where} must be a finite number")
+    try:
+        number = float(value)
+    except OverflowError:
+        raise ValueError(f"{where} must be a finite number") from None
+    if not math.isfinite(number):
+        raise ValueError(f"{where} must be a finite number")
+    return number
 
 
 def _rule(key: str, spec: Any) -> Rule:
@@ -106,7 +113,20 @@ def _rule(key: str, spec: Any) -> Rule:
     unknown = sorted(set(spec) - RULE_KEYS)
     if unknown:
         raise ValueError(f"unsupported key(s) for {key!r}: {', '.join(unknown)}")
-    metric = str(spec.get("metric", key))
+    raw_metric = spec.get("metric")
+    if raw_metric is None:
+        metric = key
+    elif isinstance(raw_metric, str) and raw_metric.strip():
+        metric = raw_metric.strip()
+    else:
+        raise ValueError(f"metric for {key!r} must be a non-empty string")
+    raw_series = spec.get("series")
+    if raw_series is None:
+        series = DEFAULT_SERIES
+    elif isinstance(raw_series, str) and raw_series.strip():
+        series = raw_series.strip()
+    else:
+        raise ValueError(f"series for {key!r} must be a non-empty string")
     labels = spec.get("labels") or {}
     if not isinstance(labels, dict):
         raise ValueError(f"labels for {key!r} must be a mapping")
@@ -134,7 +154,7 @@ def _rule(key: str, spec: Any) -> Rule:
     rule = Rule(
         key=key,
         metric=metric,
-        series=str(spec.get("series", DEFAULT_SERIES)),
+        series=series,
         value=str(spec["value"]) if spec.get("value") is not None else None,
         labels={str(k): str(v) for k, v in labels.items()},
         min=_number(spec["min"], f"min for {key!r}") if "min" in spec else None,
@@ -270,7 +290,7 @@ def validate_evidence(
                 f"{key}: expected {expected!r}, got {actual!r}",
             ))
 
-    reference_time = now or datetime.now(timezone.utc)
+    reference_time = _as_utc(now) if now is not None else datetime.now(timezone.utc)
     observed_raw = report.metadata.get(OBSERVED_AT_TAG)
     if observed_raw:
         try:

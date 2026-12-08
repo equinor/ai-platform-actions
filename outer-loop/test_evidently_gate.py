@@ -89,10 +89,25 @@ class TestGateConfig:
         ({"MeanError": {"beat": "persistence"}}, "direction"),
         ({"MAE": {"max_regression": {"series": "production"}}}, "exactly one of relative or absolute"),
         ({"MAE": {}}, "at least one of"),
+        ({"MAE": {"min": float("nan")}}, "finite number"),
+        ({"MAE": {"max": float("inf")}}, "finite number"),
+        ({"MAE": {"min": float("-inf")}}, "finite number"),
+        ({"MAE": {"max_regression": {"series": "production", "relative": float("nan")}}}, "finite number"),
+        ({"MAE": {"max_regression": {"series": "production", "absolute": float("inf")}}}, "finite number"),
+        ({"MAE": {"metric": "", "max": 1}}, "metric for 'MAE' must be a non-empty string"),
+        ({"MAE": {"series": "  ", "max": 1}}, "series for 'MAE' must be a non-empty string"),
+        ({"MAE": {"metric": 123, "max": 1}}, "metric for 'MAE' must be a non-empty string"),
+        ({"MAE": {"series": 123, "max": 1}}, "series for 'MAE' must be a non-empty string"),
     ])
     def test_invalid_configs_are_rejected(self, raw, message):
         with pytest.raises(ValueError, match=message):
             eg.load_gate_config(raw)
+
+    def test_null_metric_and_series_use_defaults(self):
+        config = eg.load_gate_config({"MAE": {"metric": None, "series": None, "max": 3.0}})
+        assert len(config.rules) == 1
+        assert config.rules[0].metric == "MAE"
+        assert config.rules[0].series == eg.DEFAULT_SERIES
 
 
 class TestRecordedSnapshots:
@@ -206,6 +221,30 @@ class TestEvidence:
         with pytest.raises(ValueError):
             eg.parse_expected_tags("no-separator")
 
+    def test_list_reports_omits_none_metadata_values(self):
+        reports = _reports_payload()
+        reports[0]["metadata"].update({
+            "aip.job.root": None,
+            "sample_count": None,
+            "zero": 0,
+        })
+        parsed = _client_with(reports, {"demo-performance": {}, "demo-data-quality": {}}).list_reports()
+        meta = parsed[0].metadata
+        assert "aip.job.root" not in meta
+        assert "sample_count" not in meta
+        assert meta["zero"] == "0"
+        assert ec.candidate_id(parsed[0]) == parsed[0].id
+
+    def test_validate_evidence_normalizes_naive_now_as_utc(self):
+        report, metrics = _perf_report()
+        naive_now = NOW.replace(tzinfo=None)
+        issues = eg.validate_evidence(
+            report, metrics,
+            expected_tags={"aip.model.name": "demo-model"},
+            max_age=timedelta(days=1), min_sample_count=120, now=naive_now,
+        )
+        assert issues == []
+
 
 class TestEvidentlyGateCli:
     @staticmethod
@@ -300,11 +339,24 @@ class TestEvidentlyGateCli:
          "--evidently-project", PROJECT, "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "tests"],
         ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
          "--evidently-token", TOKEN, "--report-tag", "x", "--gate-on", "tests", "--token", "arm"],
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN, "--child-run-name", "performance", "--gate-on", "tests"],  # neither report-tag nor run-id
     ])
     def test_invalid_input_combinations_are_usage_errors(self, args):
         result = runner.invoke(outer_app, ["evaluate", "gate", *args])
         assert result.exit_code == 2
         assert TOKEN not in result.output
+
+    def test_child_run_name_without_run_id_is_allowed_with_report_tag(self, tmp_path):
+        result, outputs, _ = self._run(
+            ["--report-tag", "demo-performance", "--child-run-name", "performance",
+             "--thresholds-file", "THRESHOLDS"],
+            tmp_path,
+        )
+        assert result.exit_code == 0, result.output
+        assert "result=pass" in outputs
+        summary = (tmp_path / "s.md").read_text(encoding="utf-8")
+        assert "**Node:** `performance`" in summary
 
 
 # ---------------------------------------------------------------------------
@@ -372,7 +424,7 @@ class TestEvidentlyCompare:
         assert (unmatched, truncated) == ([], False)
 
         selected, unmatched, _ = ec.select_candidates(
-            reports, report_tag=None, run_ids=["job-b", "job-x"], child_run_name=None,
+            reports, report_tag=None, run_ids=["job-b", "job-x", "job-x", "job-b"], child_run_name=None,
         )
         assert [r.id for r in selected] == [_report_id(3)]
         assert [(job, r.code) for job, r in unmatched] == [("job-x", "no_report")]
@@ -397,10 +449,39 @@ class TestEvidentlyCompare:
         ({"direction": "minimize"}, "weights or a primary"),
         ({"primary": "MAE", "direction": "down"}, "maximize or minimize"),
         ({"weights": {"MAE": "high"}}, "non-negative number"),
+        ({"weights": {"MAE": float("nan")}}, "finite non-negative number"),
+        ({"weights": {"MAE": float("inf")}}, "finite non-negative number"),
+        ({"weights": {"MAE": float("-inf")}}, "finite non-negative number"),
+        ({"weights": {"MAE": 0.0}}, "positive number"),
+        ({"primary": "MAE", "weights": {"MAE": 0, "RMSE": 0}}, "positive number"),
+        ({"primary": "MAE", "weights": {"MAE": 1.0}, "directions": {"R2Score": "maximize"}}, "unknown metric"),
+        ({"primary": None}, "weights or a primary"),
+        ({"primary": 123, "weights": {"MAE": 1.0}}, "primary must be a string"),
+        ({"primary": "MAE", "series": ""}, "series must be a non-empty string"),
+        ({"primary": "MAE", "series": "   "}, "series must be a non-empty string"),
+        ({"primary": "MAE", "series": 123}, "series must be a non-empty string"),
     ])
     def test_invalid_ranking_files_are_rejected(self, raw, message):
         with pytest.raises(ValueError, match=message):
             ec.load_ranking_config(raw)
+
+    def test_ranking_config_guards_null_series_and_primary_and_allows_valid_directions(self):
+        config = ec.load_ranking_config({
+            "primary": None,
+            "series": None,
+            "weights": {"MAE": 0.0, "RMSE": 1.0},
+            "directions": {"RMSE": "minimize"},
+        })
+        assert config.primary == ""
+        assert config.series == eg.DEFAULT_SERIES
+        assert config.directions == {"RMSE": "minimize"}
+
+        with_primary = ec.load_ranking_config({
+            "primary": "MAE",
+            "weights": {"RMSE": 1.0},
+            "directions": {"MAE": "minimize"},
+        })
+        assert with_primary.metric_names == ["MAE", "RMSE"]
 
 
 class TestEvidentlyCompareCli:
@@ -512,3 +593,13 @@ class TestEvidentlyCompareCli:
             ])
         assert result.exit_code == 2
         create_client.assert_not_called()
+
+    def test_truncated_candidates_are_noted_in_step_summary(self, tmp_path):
+        reports = [_candidate(1, "job-1"), _candidate(2, "job-2"), _candidate(3, "job-3")]
+        snapshots = {_report_id(n): _perf_snapshot() for n in (1, 2, 3)}
+        client = _compare_client(reports, snapshots)
+        with patch.object(ec, "MAX_CANDIDATES", 2):
+            result, _ = self._run(["--report-tag", "demo-performance"], tmp_path, client)
+        assert result.exit_code == 0, result.output
+        summary = (tmp_path / "s.md").read_text(encoding="utf-8")
+        assert "More than 2 candidates matched; only the newest 2 were compared." in summary

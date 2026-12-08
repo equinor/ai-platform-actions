@@ -294,12 +294,14 @@ def _evidently_candidates(
     max_age = timedelta(minutes=max_evidence_age_minutes)
     ranked: list[dict] = []
     excluded: list[tuple[str, eg.Reason]] = []
+    truncated = False
     try:
         selected, unmatched, truncated = ec.select_candidates(
             client.list_reports(),
             report_tag=report_tag,
             run_ids=run_id_list or None,
             child_run_name=child_run_name,
+            limit=ec.MAX_CANDIDATES,
         )
         excluded.extend(unmatched)
         if truncated:
@@ -343,6 +345,7 @@ def _evidently_candidates(
             })
     except EvidentlyError as error:
         ranked = []
+        truncated = False
         excluded.append(("", eg.Reason(error.code, error.message)))
 
     # Stable sort: equal scores keep newest-first order.
@@ -356,7 +359,7 @@ def _evidently_candidates(
     if best:
         typer.echo(f"[compare candidates] Best run: {best['run_id']} (score={best['score']:.4f})")
 
-    summary = _evidently_summary(ranked, excluded, config, report_tag, child_run_name)
+    summary = _evidently_summary(ranked, excluded, config, report_tag, child_run_name, truncated=truncated)
     github_step_summary(summary)
     github_output({
         "best-run-id": best["run_id"] if best else "",
@@ -378,6 +381,7 @@ def _evidently_summary(
     config: "ec.RankingConfig",
     report_tag: Optional[str],
     child_run_name: Optional[str],
+    truncated: bool = False,
 ) -> str:
     identity = [f"**Report tag:** `{report_tag}`"] if report_tag else []
     if child_run_name:
@@ -385,6 +389,11 @@ def _evidently_summary(
     identity.append(f"**Series:** `{config.series}`")
     title = "## Candidate Comparison" if ranked else "## Candidate Comparison — NO TRUSTED CANDIDATE"
     lines = [title, "  ".join(identity), ""]
+    if truncated:
+        lines += [
+            f"> **Note:** More than {ec.MAX_CANDIDATES} candidates matched; only the newest {ec.MAX_CANDIDATES} were compared.",
+            "",
+        ]
 
     if ranked:
         names = config.metric_names

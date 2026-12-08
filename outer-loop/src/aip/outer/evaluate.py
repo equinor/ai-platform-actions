@@ -120,13 +120,6 @@ def gate(
       f1_score: {min: 0.80}
       loss: {max: 0.15}
     """
-    if child_run_name and not run_id:
-        typer.echo(
-            "[evaluate gate] ERROR: --child-run-name requires --run-id (the parent run)",
-            err=True,
-        )
-        raise typer.Exit(1)
-
     if evidence_source == EvidenceSource.evidently:
         _evidently_gate(
             thresholds_file=thresholds_file,
@@ -177,6 +170,12 @@ def gate(
         raise typer.Exit(1)
     if not thresholds_file:
         typer.echo("[evaluate gate] ERROR: --thresholds-file is required", err=True)
+        raise typer.Exit(1)
+    if child_run_name and not run_id:
+        typer.echo(
+            "[evaluate gate] ERROR: --child-run-name requires --run-id (the parent run)",
+            err=True,
+        )
         raise typer.Exit(1)
 
     typer.echo(f"[evaluate gate] Experiment: {experiment_name}")
@@ -412,6 +411,8 @@ def _evidently_summary(
     identity = [f"**Report tag:** `{report_tag}`"] if report_tag else []
     if run_id:
         identity.append(f"**Job:** `{run_id}`" + (f" / `{child_run_name}`" if child_run_name else ""))
+    elif child_run_name:
+        identity.append(f"**Node:** `{child_run_name}`")
     if report:
         identity.append(f"**Evidently report:** [{report.id}]({report_url})")
     if config and config.version:

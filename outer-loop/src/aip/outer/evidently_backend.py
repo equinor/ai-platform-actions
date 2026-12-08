@@ -174,7 +174,9 @@ class EvidentlyClient:
                 id=report_id,
                 timestamp=_parse_timestamp(item.get("timestamp")),
                 tags=tuple(str(tag) for tag in item.get("tags") or ()),
-                metadata={str(k): str(v) for k, v in metadata.items()} if isinstance(metadata, dict) else {},
+                metadata={
+                    str(k): str(v) for k, v in metadata.items() if v is not None
+                } if isinstance(metadata, dict) else {},
             ))
         return reports
 

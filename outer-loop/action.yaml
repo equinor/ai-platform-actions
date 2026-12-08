@@ -96,10 +96,11 @@ inputs:
     description: |
       Exact MLflow/Studio display name of a child run.
       For compare candidates it filters child runs under parent runs selected by
-      run-name, and is ignored when run-ids is also supplied. With evidence-source:
-      evidently it matches the aip.job.node report metadata instead.
-      For evaluate gate it selects which child of run-id to evaluate; run-id is
-      then required and must identify the parent run.
+      run-name, and is ignored when run-ids is also supplied. For evaluate gate it
+      selects which child of run-id to evaluate (run-id is required for MLflow and
+      must identify the parent run). With evidence-source: evidently it matches the
+      aip.job.node report metadata instead and may be paired with report-tag even
+      without run-id / run-ids.
     required: false
 
   # --- Config files ---
