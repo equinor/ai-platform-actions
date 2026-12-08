@@ -122,13 +122,22 @@ COMMAND_SPECS = {
         required_inputs=("mlflow-url", "policy-config-file"),
         required_alternatives=(("experiment-name", "model-name"),),
     ),
+    # mlflow-url and experiment-name depend on evidence-source, so compare candidates
+    # validates them semantically in the command module.
     ("compare", "candidates"): _spec(
         "experiment-name",
         "run-ids",
         "run-name",
         "child-run-name",
         "ranking-criteria-file",
-        required_inputs=("mlflow-url", "experiment-name", "ranking-criteria-file"),
+        "evidence-source",
+        "evidently-url",
+        "evidently-project",
+        "evidently-token",
+        "report-tag",
+        "expected-tags",
+        "max-evidence-age-minutes",
+        required_inputs=("ranking-criteria-file",),
     ),
     ("report", "experiment"): _spec(
         "experiment-name",

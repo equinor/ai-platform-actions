@@ -201,6 +201,12 @@ def _as_utc(moment: datetime) -> datetime:
     return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
 
+def newest_first(reports: list[EvidentlyReport]) -> list[EvidentlyReport]:
+    """Return the reports sorted by timestamp, newest first; reports without one sort last."""
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(reports, key=lambda r: _as_utc(r.timestamp) if r.timestamp else epoch, reverse=True)
+
+
 def select_report(
     reports: list[EvidentlyReport],
     *,
@@ -209,14 +215,12 @@ def select_report(
     child_run_name: Optional[str],
 ) -> Optional[EvidentlyReport]:
     """Return the newest report matching the tag and job identity, or None."""
-    matches = [
+    matches = newest_first([
         report for report in reports
         if (not report_tag or report_tag in report.tags)
         and (not run_id or report.metadata.get(JOB_ROOT_TAG) == run_id)
         and (not child_run_name or report.metadata.get(JOB_NODE_TAG) == child_run_name)
-    ]
-    epoch = datetime.min.replace(tzinfo=timezone.utc)
-    matches.sort(key=lambda r: _as_utc(r.timestamp) if r.timestamp else epoch, reverse=True)
+    ])
     return matches[0] if matches else None
 
 
@@ -225,6 +229,26 @@ def sample_count(report: EvidentlyReport, metrics: list[MetricResult]) -> Option
         return numeric(report.metadata[SAMPLE_COUNT_TAG])
     row_counts = [m for m in metrics if m.name == "RowCount" and not m.params]
     return numeric(row_counts[0].value) if len(row_counts) == 1 else None
+
+
+def check_sample_count(
+    report: EvidentlyReport, metrics: list[MetricResult], min_sample_count: Optional[int]
+) -> list[Reason]:
+    """Return a reason when the report has fewer than ``min_sample_count`` samples or no count."""
+    if min_sample_count is None:
+        return []
+    count = sample_count(report, metrics)
+    if count is None:
+        return [Reason(
+            "missing_sample_count",
+            f"report has no {SAMPLE_COUNT_TAG} metadata or RowCount metric",
+        )]
+    if count < min_sample_count:
+        return [Reason(
+            "insufficient_samples",
+            f"sample count {count:g} is below {min_sample_count}",
+        )]
+    return []
 
 
 def validate_evidence(
@@ -268,18 +292,7 @@ def validate_evidence(
             f"report observed at {observed.isoformat()} is older than {int(max_age.total_seconds() // 60)} minutes",
         ))
 
-    if min_sample_count is not None:
-        count = sample_count(report, metrics)
-        if count is None:
-            reasons.append(Reason(
-                "missing_sample_count",
-                f"report has no {SAMPLE_COUNT_TAG} metadata or RowCount metric",
-            ))
-        elif count < min_sample_count:
-            reasons.append(Reason(
-                "insufficient_samples",
-                f"sample count {count:g} is below {min_sample_count}",
-            ))
+    reasons.extend(check_sample_count(report, metrics, min_sample_count))
     return reasons
 
 
@@ -287,7 +300,7 @@ def validate_evidence(
 # Thresholds and tests
 # ---------------------------------------------------------------------------
 
-def _find_value(
+def find_value(
     metrics: list[MetricResult], rule: Rule, series: str
 ) -> tuple[Optional[float], Optional[str]]:
     """Return (value, None) or (None, problem) where problem is missing|ambiguous|invalid."""
@@ -327,7 +340,7 @@ def evaluate_thresholds(
     insufficient: list[Reason] = []
 
     for rule in config.rules:
-        actual, problem = _find_value(metrics, rule, rule.series)
+        actual, problem = find_value(metrics, rule, rule.series)
         if problem:
             code = "missing_metric" if problem == "missing" else f"{problem}_metric"
             insufficient.append(Reason(
@@ -355,7 +368,7 @@ def evaluate_thresholds(
         if rule.max_regression:
             comparisons.append(("max_regression", rule.max_regression.series))
         for kind, series in comparisons:
-            baseline, problem = _find_value(metrics, rule, series)
+            baseline, problem = find_value(metrics, rule, series)
             if problem:
                 if config.on_missing_series.get(series) == "skip":
                     checks.append(Check(rule.key, f"{kind} {series}", actual, "series absent", "SKIPPED"))

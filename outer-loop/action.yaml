@@ -23,16 +23,16 @@ inputs:
   mlflow-url:
     description: |
       MLFlow backend URL or AzureML tracking URI. Required for every command except
-      evaluate gate with evidence-source: evidently.
+      evaluate gate and compare candidates with evidence-source: evidently.
       Accepts an https:// proxy URL (e.g. https://mlflow-proxy.cluster.aurora.equinor.com)
       or an azureml:// tracking URI from an AzureML workspace
       (e.g. azureml://swedencentral.api.azureml.ms/mlflow/v1.0/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.MachineLearningServices/workspaces/<ws>).
     required: false
 
-  # --- Evidently backend (evaluate gate) ---
+  # --- Evidently backend (evaluate gate, compare candidates) ---
   evidence-source:
     description: |
-      Where evaluate gate reads evidence: mlflow (default) or evidently.
+      Where evaluate gate and compare candidates read evidence: mlflow (default) or evidently.
     required: false
   evidently-url:
     description: |
@@ -49,14 +49,17 @@ inputs:
     required: false
   report-tag:
     description: |
-      Evidently report tag to gate on (e.g. demo-performance). The newest report with
-      this tag is used; run-id / child-run-name narrow the match to the aip.job.root /
-      aip.job.node report metadata.
+      Evidently report tag (e.g. demo-performance).
+      evaluate gate: the newest report with this tag is used; run-id / child-run-name
+      narrow the match to the aip.job.root / aip.job.node report metadata.
+      compare candidates: every matching report is a candidate (newest per aip.job.root);
+      run-ids / child-run-name narrow the match the same way.
     required: false
   expected-tags:
     description: |
       Newline-separated key=value pairs that must equal the selected report's metadata,
-      e.g. aip.model.name=my-model. A mismatch gives insufficient-evidence.
+      e.g. aip.model.name=my-model. A mismatch gives insufficient-evidence (evaluate gate)
+      or excludes the candidate (compare candidates).
     required: false
   gate-on:
     description: |
@@ -80,18 +83,21 @@ inputs:
       parent (pipeline) run when child-run-name is also supplied.
     required: false
   run-ids:
-    description: "Comma-separated list of MLFlow run IDs for multi-run operations"
+    description: |
+      Comma-separated list of run IDs for compare candidates. With evidence-source: evidently
+      they are matched against the aip.job.root report metadata.
     required: false
   run-name:
     description: |
       Filter compare candidates to runs with this exact display name (mlflow.runName tag).
-      Ignored when run-ids is also supplied.
+      Ignored when run-ids is also supplied. MLflow only.
     required: false
   child-run-name:
     description: |
       Exact MLflow/Studio display name of a child run.
       For compare candidates it filters child runs under parent runs selected by
-      run-name, and is ignored when run-ids is also supplied.
+      run-name, and is ignored when run-ids is also supplied. With evidence-source:
+      evidently it matches the aip.job.node report metadata instead.
       For evaluate gate it selects which child of run-id to evaluate; run-id is
       then required and must identify the parent run.
     required: false
@@ -116,6 +122,8 @@ inputs:
         weights:
           accuracy: 0.7
           f1_score: 0.3
+      With evidence-source: evidently the keys are Evidently metric types (MAE, RMSE, ...)
+      and the optional series and min_sample_count keys apply; see outer-loop-config.md.
     required: false
   policy-config-file:
     description: |
@@ -153,7 +161,9 @@ inputs:
     description: "Azure ML deployment associated with monitoring evidence"
     required: false
   max-evidence-age-minutes:
-    description: "Maximum accepted age of monitoring evidence"
+    description: |
+      Maximum accepted age of monitoring or Evidently evidence (check monitoring,
+      evaluate policy, and evaluate gate / compare candidates with evidence-source: evidently)
     required: false
   min-sample-count:
     description: "Minimum number of observations required for an autonomous decision"
@@ -169,13 +179,21 @@ outputs:
       Run ID actually evaluated by evaluate gate, after child/latest resolution
       (the Evidently report ID with evidence-source: evidently)
   report-url:
-    description: "Evidently UI link to the report evaluated by evaluate gate"
+    description: |
+      Evidently UI link to the report evaluated by evaluate gate, or to the winning
+      candidate's report (compare candidates)
   reasons:
-    description: "JSON list of reason codes behind an Evidently gate result"
+    description: |
+      JSON list of reason codes behind an Evidently gate result, or of excluded
+      candidates as code@candidate (compare candidates)
   evidence-tags:
-    description: "JSON object with the metadata of the Evidently report evaluated by evaluate gate"
+    description: |
+      JSON object with the metadata of the Evidently report evaluated by evaluate gate,
+      or of the winning candidate's report (compare candidates)
   best-run-id:
-    description: "Run ID of the best candidate (compare candidates)"
+    description: |
+      Run ID of the best candidate (compare candidates). With evidence-source: evidently,
+      the winner's aip.job.root, or its report ID when that metadata is absent
   best-run-metrics:
     description: "JSON-encoded metrics of the best candidate run"
   summary:

@@ -160,6 +160,28 @@ weights:
 - The step summary shows a ranked table with all metric values and computed scores.
 - `best-run-id` and `best-run-metrics` outputs contain the winner's run ID and metrics as JSON.
 
+### Evidently reports (`evidence-source: evidently`)
+
+The same file ranks Evidently reports. With Evidently, the file is validated strictly, unknown keys are rejected, and two extra keys are available. Both are rejected with the MLflow source.
+
+```yaml
+primary: MAE
+direction: minimize
+weights:
+  MAE: 0.7
+  RMSE: 0.3
+series: default          # optional; Evidently regression_name to rank on (default: default)
+min_sample_count: 100    # optional; fewer samples excludes the candidate
+```
+
+| Key | Description |
+|-----|-------------|
+| `weights` / `primary` | Evidently metric types (`MAE`, `RMSE`, `R2Score`, `RowCount`, …). At least one is required. For a multi-value result such as `MAE` (`{mean, std}`), the score uses `mean`. |
+| `series` | Series (Evidently `regression_name`) whose metrics are ranked. Default `default`, the candidate. |
+| `min_sample_count` | Minimum `sample_count` report metadata (or the dataset `RowCount` metric). |
+
+Unlike MLflow, a weighted metric that is absent, ambiguous or non-numeric does not count as 0. It excludes the candidate with `missing_metric:<m>`, `ambiguous_metric:<m>` or `invalid_metric:<m>`, so incomplete evidence can never win.
+
 ---
 
 ## `policy.yaml` — used by `evaluate policy`

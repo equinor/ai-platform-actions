@@ -6,7 +6,7 @@ A unified GitHub Action for ML experiment analytics and evaluation: evaluate gat
 
 ## Overview
 
-The Outer Loop action provides a single entry point for all post-training and production-monitoring workflows. It uses a `verb` + `subject` pattern (e.g. `evaluate gate`, `compare candidates`) to route requests to the appropriate command module. Authentication is handled via a token from the `azLogin` action or, when running locally, via `DefaultAzureCredential`. All metric data is read through an MLFlow backend — either an **MLFlow proxy** service or directly from an **AzureML workspace tracking URI** — except that `evaluate gate` can instead read a published **Evidently** report. The action does not call Azure ML directly except where noted.
+The Outer Loop action provides a single entry point for all post-training and production-monitoring workflows. It uses a `verb` + `subject` pattern (e.g. `evaluate gate`, `compare candidates`) to route requests to the appropriate command module. Authentication is handled via a token from the `azLogin` action or, when running locally, via `DefaultAzureCredential`. All metric data is read through an MLFlow backend — either an **MLFlow proxy** service or directly from an **AzureML workspace tracking URI** — except that `evaluate gate` and `compare candidates` can instead read published **Evidently** reports. The action does not call Azure ML directly except where noted.
 
 ### Commands
 
@@ -14,7 +14,7 @@ The Outer Loop action provides a single entry point for all post-training and pr
 |------|---------|---------|
 | `evaluate` | `gate` | Compare MLflow run metrics or an Evidently report against thresholds or Evidently tests; exit 1 on failure |
 | `evaluate` | `policy` | Apply decision policy rules to monitoring signals |
-| `compare` | `candidates` | Rank experiment runs by weighted metrics; output best run |
+| `compare` | `candidates` | Rank MLflow runs or Evidently reports by weighted metrics; output best run |
 | `report` | `experiment` | Generate an experiment summary and post it as a step summary |
 | `check` | `monitoring` | Read latest drift/quality signals and emit a monitoring report |
 
@@ -150,6 +150,31 @@ See [outer-loop-config.md](outer-loop-config.md#rankingyaml----used-by-compare-c
 
 **Outputs:** `best-run-id`, `best-run-metrics` (JSON), `summary` (Markdown ranked table)
 
+#### Ranking Evidently reports
+
+With `evidence-source: evidently` each published Evidently report is a candidate, for example the `performance` report of every training pipeline run. Candidates are ranked on the metrics that people review in the Evidently UI.
+
+**Required inputs:** `ranking-criteria-file`, `evidently-url`, `evidently-project`, and `report-tag` or `run-ids`  
+**Optional inputs:** `evidently-token`, `run-ids`, `child-run-name`, `expected-tags`, `max-evidence-age-minutes` (default 1440)  
+**Not allowed:** `mlflow-url`, `experiment-name`, `run-name`, `token`, `expires-on`
+
+1. **Select** every report that has the `report-tag` tag and, when given, an `aip.job.root` listed in `run-ids` and the `aip.job.node` = `child-run-name` metadata. Only the newest report of each `aip.job.root` is kept, so a re-published evaluation does not compete with itself. At most 100 candidates are compared, newest first.
+2. **Trust** each candidate with the same checks as the Evidently gate: `expected-tags`, freshness (`max-evidence-age-minutes`), and the ranking file's `min_sample_count`.
+3. **Rank** the trusted candidates with the ranking file. Keys are Evidently metric types (`MAE`, `RMSE`, `R2Score`, …) read from the ranking file's `series` (default `default`, the candidate). Equal scores keep the newer report first.
+
+A candidate that fails a trust check, or misses a ranking metric, is **excluded** and listed with a reason code. A missing metric is never treated as 0. The command exits 2 when no trusted candidate remains, or when Evidently is unreachable or rejects the token. A partial ranking is never published.
+
+**Outputs:**
+
+| Output | Content |
+|--------|---------|
+| `best-run-id` | The winner's `aip.job.root`, or its report ID when that metadata is absent. |
+| `best-run-metrics` | JSON of the ranking metrics. |
+| `report-url` | The winner's report. |
+| `evidence-tags` | JSON metadata of the winning report, e.g. `aip.model.version`. |
+| `reasons` | JSON list of exclusions as `code@candidate`, e.g. `stale_evidence@job-12` or `missing_metric:MAE@job-13`. |
+| `summary` | Ranked table plus the excluded candidates. |
+
 ---
 
 ### `report experiment` — Experiment Tracking
@@ -199,9 +224,9 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 
 | Input | Description | Required |
 |-------|-------------|----------|
-| `mlflow-url` | MLFlow backend URL or AzureML tracking URI. Accepts `https://` proxy URLs (e.g. `https://mlflow-proxy.cluster.aurora.equinor.com`) or `azureml://` tracking URIs from an AzureML workspace. | Yes, except `evaluate gate` with `evidence-source: evidently` |
+| `mlflow-url` | MLFlow backend URL or AzureML tracking URI. Accepts `https://` proxy URLs (e.g. `https://mlflow-proxy.cluster.aurora.equinor.com`) or `azureml://` tracking URIs from an AzureML workspace. | Yes, except `evaluate gate` and `compare candidates` with `evidence-source: evidently` |
 
-### Evidently backend (`evaluate gate`)
+### Evidently backend (`evaluate gate`, `compare candidates`)
 
 | Input | Description | Required |
 |-------|-------------|----------|
@@ -209,10 +234,10 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 | `evidently-url` | Evidently UI base URL: `https://` gateway, or `http://` to an in-cluster `*.svc.cluster.local` service. | With `evidently` |
 | `evidently-project` | Evidently project UUID. | With `evidently` |
 | `evidently-token` | Authenticated JWT for the Evidently gateway, sent as a bearer token. Not needed in-cluster. | Gateway only |
-| `report-tag` | Evidently report tag to gate on. | `report-tag` or `run-id` |
-| `expected-tags` | Newline-separated `key=value` pairs that must equal the report metadata. | No |
-| `gate-on` | `thresholds` (default) or `tests`. | No |
-| `fail-on` | `fail` (default): exit 1 on `fail`. `error`: exit 0 on `fail`; missing or untrusted evidence still exits 2. Also applies to the MLflow gate. | No |
+| `report-tag` | Evidently report tag to gate on, or whose reports are the candidates. | `report-tag` or `run-id` (gate) / `run-ids` (compare) |
+| `expected-tags` | Newline-separated `key=value` pairs that must equal the report metadata; a mismatch excludes a compare candidate. | No |
+| `gate-on` | `thresholds` (default) or `tests` (`evaluate gate` only). | No |
+| `fail-on` | `fail` (default): exit 1 on `fail`. `error`: exit 0 on `fail`; missing or untrusted evidence still exits 2. Also applies to the MLflow gate. (`evaluate gate` only) | No |
 | `max-evidence-age-minutes` | Maximum report age (default 1440). | No |
 
 ### Experiment / run targeting
@@ -221,9 +246,9 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 |-------|-------------|----------|
 | `experiment-name` | Azure ML / MLFlow experiment name. | No |
 | `run-id` | Single MLFlow run ID. For `evaluate gate`, the run to evaluate, or the parent run when `child-run-name` is also supplied. | No |
-| `run-ids` | Comma-separated list of MLFlow run IDs for multi-run operations. | No |
-| `run-name` | Filter `compare candidates` to runs with this exact display name (`mlflow.runName` tag). Ignored when `run-ids` is also supplied. | No |
-| `child-run-name` | Exact MLflow/Studio display name of a child run. For `compare candidates`, filters children under parents selected by `run-name` (ignored when `run-ids` is supplied). For `evaluate gate`, selects which child of `run-id` to evaluate. | No |
+| `run-ids` | Comma-separated list of run IDs for `compare candidates`. With `evidence-source: evidently`, matched against the `aip.job.root` report metadata. | No |
+| `run-name` | Filter `compare candidates` to runs with this exact display name (`mlflow.runName` tag). Ignored when `run-ids` is also supplied. MLflow only. | No |
+| `child-run-name` | Exact MLflow/Studio display name of a child run. For `compare candidates`, filters children under parents selected by `run-name` (ignored when `run-ids` is supplied), or matches `aip.job.node` with Evidently. For `evaluate gate`, selects which child of `run-id` to evaluate. | No |
 
 ### Config files
 
@@ -256,10 +281,10 @@ Autonomous decisions require these MLFlow tags: `aip.monitoring.schema_version=1
 |--------|-------------|
 | `result` | `pass`/`fail` for `evaluate gate` (plus `warning`/`insufficient-evidence` with Evidently); recommended action string for `evaluate policy`; JSON signals for `check monitoring`. |
 | `resolved-run-id` | Run ID actually evaluated by `evaluate gate`, after child/latest resolution (the Evidently report ID with `evidence-source: evidently`). |
-| `report-url` | Evidently UI link to the report evaluated by `evaluate gate`. |
-| `reasons` | JSON list of reason codes behind an Evidently gate result. |
-| `evidence-tags` | JSON object with the metadata of the evaluated Evidently report. |
-| `best-run-id` | Run ID of the best candidate (`compare candidates` only). |
+| `report-url` | Evidently UI link to the report evaluated by `evaluate gate`, or to the winning candidate's report (`compare candidates`). |
+| `reasons` | JSON list of reason codes behind an Evidently gate result, or of excluded candidates as `code@candidate` (`compare candidates`). |
+| `evidence-tags` | JSON object with the metadata of the evaluated Evidently report, or of the winning candidate's report. |
+| `best-run-id` | Run ID of the best candidate (`compare candidates` only); with Evidently, the winner's `aip.job.root`. |
 | `best-run-metrics` | JSON-encoded metrics of the best candidate run (`compare candidates` only). |
 | `summary` | Human-readable Markdown summary, also posted as a GitHub step summary. |
 
@@ -421,6 +446,45 @@ then selects only child runs linked through MLflow's `mlflow.parentRunId` tag.
     ranking-criteria-file: .azureml/ranking.yaml
 ```
 
+### Rank training runs on their Evidently regression reports
+
+Each training pipeline run publishes a `demo-performance` report with `aip.job.root` / `aip.job.node` metadata. Rank the runs on the candidate series and pick the winner's model version from `evidence-tags`:
+
+```yaml
+- name: Compare candidates
+  id: compare
+  uses: equinor/ai-platform-actions/outer-loop@main
+  with:
+    verb: compare
+    subject: candidates
+    evidence-source: evidently
+    evidently-url: ${{ vars.EVIDENTLY_URL }}
+    evidently-project: ${{ vars.EVIDENTLY_PROJECT_ID }}
+    evidently-token: ${{ steps.evidently-login.outputs.token }}   # authenticated JWT, masked
+    report-tag: demo-performance
+    child-run-name: performance
+    run-ids: ${{ needs.train-a.outputs.job }},${{ needs.train-b.outputs.job }}   # optional
+    expected-tags: |
+      aip.model.name=${{ env.MODEL_NAME }}
+    ranking-criteria-file: ./outer-loop/experiments/demo-ranking.yaml
+
+- name: Show winner
+  run: |
+    echo "Best job: ${{ steps.compare.outputs.best-run-id }}"
+    echo "Model version: ${{ fromJSON(steps.compare.outputs.evidence-tags)['aip.model.version'] }}"
+    echo "Excluded: ${{ steps.compare.outputs.reasons }}"
+```
+
+```yaml
+# ./outer-loop/experiments/demo-ranking.yaml
+primary: MAE
+direction: minimize
+weights: {MAE: 0.7, RMSE: 0.3}
+min_sample_count: 100
+```
+
+Gate the winner afterwards with `evaluate gate` (`run-id: <best-run-id>`) to check it also beats the baselines.
+
 ### Report on an experiment
 
 ```yaml
@@ -491,6 +555,7 @@ The action is organized into modular Python files under `src/aip/outer/`:
 | `evaluate.py` | `evaluate gate` and `evaluate policy` commands |
 | `evidently_backend.py` | Read-only Evidently UI REST client (report list, JSON snapshot) and snapshot parsing |
 | `evidently_gate.py` | Evidently gate logic: report selection, evidence trust checks, thresholds and test outcomes |
+| `evidently_compare.py` | Evidently candidate logic: ranking-file validation, candidate selection (newest report per job), metric extraction |
 | `compare.py` | `compare candidates` command |
 | `report.py` | `report experiment` command |
 | `check.py` | `check monitoring` command |

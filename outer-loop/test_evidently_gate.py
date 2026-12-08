@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from typer.testing import CliRunner
 
+from aip.outer import evidently_compare as ec
 from aip.outer import evidently_gate as eg
 from aip.outer.evidently_backend import EvidentlyClient, parse_metrics, parse_tests
 from aip.outer.main import app as outer_app
@@ -304,3 +305,210 @@ class TestEvidentlyGateCli:
         result = runner.invoke(outer_app, ["evaluate", "gate", *args])
         assert result.exit_code == 2
         assert TOKEN not in result.output
+
+
+# ---------------------------------------------------------------------------
+# compare candidates --evidence-source evidently
+# ---------------------------------------------------------------------------
+
+RANKING = {"primary": "MAE", "direction": "minimize", "weights": {"MAE": 0.7, "RMSE": 0.3}, "min_sample_count": 100}
+
+
+def _report_id(n: int) -> str:
+    return f"01a23b2d-0000-7000-8000-{n:012d}"
+
+
+def _candidate(n: int, job: str, *, hours_ago: float | None = None, **metadata) -> dict:
+    """A copy of the recorded performance report; by default lower ``n`` is newer."""
+    report = copy.deepcopy(_load("reports.json")[0])
+    observed = datetime.now(timezone.utc) - timedelta(hours=hours_ago if hours_ago is not None else 1 + n / 100)
+    report.update(id=_report_id(n), timestamp=observed.replace(tzinfo=None).isoformat())
+    report["metadata"].update({"aip.job.root": job, "aip.observed_at": observed.isoformat(), **metadata})
+    return report
+
+
+def _perf_snapshot(mae: float | None = None) -> dict:
+    """The recorded regression snapshot; ``mae`` overrides the candidate MAE, ``-1`` drops it."""
+    snapshot = _load("snapshot-demo-performance.json")
+    for item in list(snapshot["metrics"]):
+        config = item["config"]
+        if config["type"].endswith(":MAE") and config.get("regression_name") == "default":
+            if mae == -1:
+                snapshot["metrics"].remove(item)
+            elif mae is not None:
+                item["value"]["mean"] = mae
+    return snapshot
+
+
+def _compare_client(reports: list[dict], snapshots: dict[str, dict]) -> EvidentlyClient:
+    client = EvidentlyClient(URL, PROJECT, TOKEN)
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        response = MagicMock(ok=True, status_code=200)
+        response.json.return_value = reports if url.endswith("/reports") else snapshots[url.split("/")[-2]]
+        return response
+
+    client._session = MagicMock()
+    client._session.get.side_effect = fake_get
+    return client
+
+
+def _parsed(reports: list[dict]) -> list[eg.EvidentlyReport]:
+    return _compare_client(reports, {}).list_reports()
+
+
+class TestEvidentlyCompare:
+    def test_selection_keeps_newest_report_per_job_and_reports_unmatched_run_ids(self):
+        reports = _parsed([
+            _candidate(1, "job-a", hours_ago=1),
+            _candidate(2, "job-a", hours_ago=5),
+            _candidate(3, "job-b", hours_ago=2),
+            _candidate(4, "job-c", hours_ago=3, **{"aip.job.node": "other"}),
+        ])
+        selected, unmatched, truncated = ec.select_candidates(
+            reports, report_tag="demo-performance", run_ids=None, child_run_name="performance",
+        )
+        assert [r.id for r in selected] == [_report_id(1), _report_id(3)]
+        assert (unmatched, truncated) == ([], False)
+
+        selected, unmatched, _ = ec.select_candidates(
+            reports, report_tag=None, run_ids=["job-b", "job-x"], child_run_name=None,
+        )
+        assert [r.id for r in selected] == [_report_id(3)]
+        assert [(job, r.code) for job, r in unmatched] == [("job-x", "no_report")]
+
+        _, _, truncated = ec.select_candidates(reports, report_tag=None, run_ids=None, child_run_name=None, limit=2)
+        assert truncated
+
+    def test_missing_ranking_metric_is_a_reason_not_zero(self):
+        config = ec.load_ranking_config(RANKING)
+        values, reasons = ec.extract_metrics(parse_metrics(_perf_snapshot(mae=-1)), config)
+        assert [r.code for r in reasons] == ["missing_metric:MAE"]
+        assert set(values) == {"RMSE"}
+
+        values, reasons = ec.extract_metrics(
+            parse_metrics(_perf_snapshot()), ec.load_ranking_config({**RANKING, "series": "production"}),
+        )
+        assert reasons == []
+        assert values["MAE"] == pytest.approx(2.1008672545869262)
+
+    @pytest.mark.parametrize("raw, message", [
+        ({"primary": "MAE", "segments": {}}, "unsupported ranking key"),
+        ({"direction": "minimize"}, "weights or a primary"),
+        ({"primary": "MAE", "direction": "down"}, "maximize or minimize"),
+        ({"weights": {"MAE": "high"}}, "non-negative number"),
+    ])
+    def test_invalid_ranking_files_are_rejected(self, raw, message):
+        with pytest.raises(ValueError, match=message):
+            ec.load_ranking_config(raw)
+
+
+class TestEvidentlyCompareCli:
+    @staticmethod
+    def _run(args: list[str], tmp_path: Path, client: EvidentlyClient | None = None, ranking=RANKING):
+        output_file = tmp_path / "out.txt"
+        ranking_path = tmp_path / "ranking.yaml"
+        ranking_path.write_text(json.dumps(ranking))
+        base = [
+            "compare", "candidates", "--evidence-source", "evidently", "--ranking-criteria-file", str(ranking_path),
+            "--evidently-url", URL, "--evidently-project", PROJECT, "--evidently-token", TOKEN,
+        ]
+        with patch("aip.outer.compare.EvidentlyClient", return_value=client), \
+             patch.dict("os.environ", {"GITHUB_OUTPUT": str(output_file), "GITHUB_STEP_SUMMARY": str(tmp_path / "s.md")}):
+            result = runner.invoke(outer_app, base + args)
+        outputs = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+        return result, outputs
+
+    def test_ranks_trusted_candidates_and_excludes_untrusted_ones(self, tmp_path):
+        reports = [
+            _candidate(1, "job-best"),
+            _candidate(2, "job-worse"),
+            _candidate(3, "job-stale", hours_ago=48),
+            _candidate(4, "job-other-model", **{"aip.model.name": "other"}),
+            _candidate(5, "job-no-mae"),
+            _candidate(6, "job-few-rows", sample_count="50"),
+        ]
+        snapshots = {_report_id(n): _perf_snapshot() for n in range(1, 7)}
+        snapshots[_report_id(2)] = _perf_snapshot(mae=2.5)
+        snapshots[_report_id(5)] = _perf_snapshot(mae=-1)
+        client = _compare_client(reports, snapshots)
+
+        result, outputs = self._run(
+            ["--report-tag", "demo-performance", "--child-run-name", "performance",
+             "--expected-tags", "aip.model.name=demo-model"],
+            tmp_path, client,
+        )
+        assert result.exit_code == 0, result.output
+        assert "best-run-id=job-best" in outputs
+        assert f"report-url={URL}/projects/{PROJECT}/reports/{_report_id(1)}" in outputs
+        assert '"aip.model.version": "7"' in outputs
+        reasons = json.loads(next(line for line in outputs.splitlines() if line.startswith("reasons="))[8:])
+        assert reasons == [
+            "tag_mismatch:aip.model.name@job-other-model",
+            "missing_metric:MAE@job-no-mae",
+            "insufficient_samples@job-few-rows",
+            "stale_evidence@job-stale",
+        ]
+        summary = (tmp_path / "s.md").read_text(encoding="utf-8")
+        assert summary.index("job-best") < summary.index("job-worse") < summary.index("### Excluded")
+        # Untrusted identity or freshness is decided from the report list, without downloading the snapshot.
+        downloaded = {c.args[0].split("/")[-2] for c in client._session.get.call_args_list if "/download" in c.args[0]}
+        assert downloaded == {_report_id(n) for n in (1, 2, 5, 6)}
+        assert client._session.get.call_args_list[0].kwargs["headers"]["Authorization"] == f"Bearer {TOKEN}"
+        assert TOKEN not in result.output
+
+    def test_no_trusted_candidate_exits_2_and_lists_unmatched_run_ids(self, tmp_path):
+        client = _compare_client([_candidate(1, "job-stale", hours_ago=48)], {})
+        result, outputs = self._run(["--run-ids", "job-stale,job-missing"], tmp_path, client)
+        assert result.exit_code == 2
+        assert "best-run-id=\n" in outputs
+        assert 'reasons=["no_report@job-missing", "stale_evidence@job-stale"]' in outputs
+
+    def test_service_error_aborts_without_a_partial_ranking(self, tmp_path):
+        client = _compare_client([_candidate(1, "job-a"), _candidate(2, "job-b")], {_report_id(1): _perf_snapshot()})
+        snapshot_calls = iter([None, MagicMock(ok=False, status_code=401)])
+
+        original = client._session.get.side_effect
+
+        def flaky(url, **kwargs):
+            if "/download" in url:
+                failure = next(snapshot_calls)
+                if failure is not None:
+                    return failure
+            return original(url, **kwargs)
+
+        client._session.get.side_effect = flaky
+        result, outputs = self._run(["--report-tag", "demo-performance"], tmp_path, client)
+        assert result.exit_code == 2
+        assert "best-run-id=\n" in outputs
+        assert 'reasons=["evidently_unauthorized"]' in outputs
+        assert TOKEN not in result.output
+
+    @pytest.mark.parametrize("args", [
+        # MLflow-only inputs are rejected for the Evidently source rather than ignored.
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN, "--report-tag", "x", "--run-name", "daily"],
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--report-tag", "x"],  # gateway URL without a token
+        ["--evidence-source", "evidently", "--evidently-url", URL, "--evidently-project", PROJECT,
+         "--evidently-token", TOKEN],  # neither report-tag nor run-ids
+        ["--mlflow-url", "https://m", "--experiment-name", "e", "--report-tag", "x"],
+        ["--mlflow-url", "https://m", "--experiment-name", "e", "--max-evidence-age-minutes", "60"],
+    ])
+    def test_invalid_input_combinations_are_usage_errors(self, args, tmp_path):
+        ranking_path = tmp_path / "ranking.yaml"
+        ranking_path.write_text(json.dumps(RANKING))
+        result = runner.invoke(outer_app, ["compare", "candidates", "--ranking-criteria-file", str(ranking_path), *args])
+        assert result.exit_code == 2
+        assert TOKEN not in result.output
+
+    def test_evidently_only_ranking_keys_are_rejected_for_mlflow(self, tmp_path):
+        ranking_path = tmp_path / "ranking.yaml"
+        ranking_path.write_text(json.dumps(RANKING))
+        with patch("aip.outer.compare.create_mlflow_client") as create_client:
+            result = runner.invoke(outer_app, [
+                "compare", "candidates", "--ranking-criteria-file", str(ranking_path),
+                "--mlflow-url", "https://m", "--experiment-name", "e",
+            ])
+        assert result.exit_code == 2
+        create_client.assert_not_called()
