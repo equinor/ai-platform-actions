@@ -33,6 +33,14 @@ ACTION_INPUTS = frozenset({
     "deployment-name",
     "max-evidence-age-minutes",
     "min-sample-count",
+    "evidence-source",
+    "evidently-url",
+    "evidently-project",
+    "evidently-token",
+    "report-tag",
+    "expected-tags",
+    "gate-on",
+    "fail-on",
 })
 
 UNSUPPORTED_INPUTS = frozenset({
@@ -90,12 +98,23 @@ def _spec(
 
 
 COMMAND_SPECS = {
+    # mlflow-url, experiment-name and thresholds-file depend on evidence-source,
+    # so evaluate gate validates them semantically in the command module.
     ("evaluate", "gate"): _spec(
         "experiment-name",
         "run-id",
         "child-run-name",
         "thresholds-file",
-        required_inputs=("mlflow-url", "experiment-name", "thresholds-file"),
+        "evidence-source",
+        "evidently-url",
+        "evidently-project",
+        "evidently-token",
+        "report-tag",
+        "expected-tags",
+        "gate-on",
+        "fail-on",
+        "max-evidence-age-minutes",
+        required_inputs=(),
     ),
     ("evaluate", "policy"): _spec(
         *MONITORING_OPTIONS,
@@ -103,13 +122,22 @@ COMMAND_SPECS = {
         required_inputs=("mlflow-url", "policy-config-file"),
         required_alternatives=(("experiment-name", "model-name"),),
     ),
+    # mlflow-url and experiment-name depend on evidence-source, so compare candidates
+    # validates them semantically in the command module.
     ("compare", "candidates"): _spec(
         "experiment-name",
         "run-ids",
         "run-name",
         "child-run-name",
         "ranking-criteria-file",
-        required_inputs=("mlflow-url", "experiment-name", "ranking-criteria-file"),
+        "evidence-source",
+        "evidently-url",
+        "evidently-project",
+        "evidently-token",
+        "report-tag",
+        "expected-tags",
+        "max-evidence-age-minutes",
+        required_inputs=("ranking-criteria-file",),
     ),
     ("report", "experiment"): _spec(
         "experiment-name",

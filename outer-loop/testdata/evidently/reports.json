@@ -1,0 +1,65 @@
+[
+ {
+  "id": "01a23b2d-ee98-78b2-9328-e9ffdf4b642c",
+  "name": null,
+  "timestamp": "2026-12-03T10:13:12.015448",
+  "metadata": {
+   "aip.job.root": "quiet_pipeline_123",
+   "aip.job.node": "performance",
+   "aip.model.name": "demo-model",
+   "aip.model.version": "7",
+   "aip.baseline.production.version": "6",
+   "aip.policy.version": "demo-promotion-v2",
+   "aip.observed_at": "2026-12-01T10:00:00+00:00",
+   "sample_count": "120"
+  },
+  "tags": [
+   "demo-performance"
+  ],
+  "links": {
+   "datasets": {
+    "input": {
+     "reference": null,
+     "current": null,
+     "additional": {}
+    },
+    "output": {
+     "reference": null,
+     "current": null,
+     "additional": {}
+    }
+   },
+   "computation_config_id": null,
+   "task_id": null
+  }
+ },
+ {
+  "id": "01a23b2d-ef21-7ded-8bac-9a0774f7a42e",
+  "name": null,
+  "timestamp": "2026-12-03T10:13:15.796320",
+  "metadata": {
+   "aip.job.root": "quiet_pipeline_456",
+   "aip.job.node": "quality",
+   "sample_count": "40"
+  },
+  "tags": [
+   "demo-data-quality"
+  ],
+  "links": {
+   "datasets": {
+    "input": {
+     "reference": null,
+     "current": null,
+     "additional": {}
+    },
+    "output": {
+     "reference": null,
+     "current": null,
+     "additional": {}
+    }
+   },
+   "computation_config_id": null,
+   "task_id": null
+  }
+ }
+]

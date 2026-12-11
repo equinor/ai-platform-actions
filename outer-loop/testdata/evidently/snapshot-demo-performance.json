@@ -1,0 +1,197 @@
+{
+ "metrics": [
+  {
+   "id": "eb50f621dc9ac96982148a761b11eaa7",
+   "metric_name": "MeanError(regression_name=default,error_plot=True,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MeanError",
+    "regression_name": "default",
+    "error_plot": true,
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": {
+    "mean": -0.10399765310955864,
+    "std": 2.02015416787492
+   }
+  },
+  {
+   "id": "5aa32fd1e3c5da1cd47cbc5f7ab4372d",
+   "metric_name": "MAPE(regression_name=default,perc_error_plot=True,error_distr=False)",
+   "config": {
+    "type": "evidently:metric_v2:MAPE",
+    "regression_name": "default",
+    "perc_error_plot": true,
+    "error_distr": false
+   },
+   "value": {
+    "mean": 1.5760189941499327,
+    "std": 0.013365784746414103
+   }
+  },
+  {
+   "id": "07a6d46c093f8fd4d3fd9a8f834e0446",
+   "metric_name": "RMSE(regression_name=default,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:RMSE",
+    "regression_name": "default",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": 2.014405582295892
+  },
+  {
+   "id": "388a1f90d7785053ba4b44301e310cf2",
+   "metric_name": "MAE(regression_name=default,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MAE",
+    "regression_name": "default",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": {
+    "mean": 1.5538894682003417,
+    "std": 1.2872708557518682
+   }
+  },
+  {
+   "id": "9c7e7b78ceb0ed9bc65fd16a8cca6237",
+   "metric_name": "R2Score(regression_name=default,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:R2Score",
+    "regression_name": "default",
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": 0.9581544620257976
+  },
+  {
+   "id": "d2ac9457e6d5eacc29f1a47de21d9d45",
+   "metric_name": "AbsMaxError(regression_name=default,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:AbsMaxError",
+    "regression_name": "default",
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": 7.5445503122454625
+  },
+  {
+   "id": "00404ffe284d7862baa4095093452630",
+   "metric_name": "RowCount()",
+   "config": {
+    "type": "evidently:metric_v2:RowCount"
+   },
+   "value": 120.0
+  },
+  {
+   "id": "411f1775af01c8b8c8651f28dd24ded1",
+   "metric_name": "MAE(regression_name=production,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MAE",
+    "regression_name": "production",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": {
+    "mean": 2.1008672545869262,
+    "std": 1.5648056809492685
+   }
+  },
+  {
+   "id": "840e078b1c3e79f11bfdccd0d507a197",
+   "metric_name": "RMSE(regression_name=production,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:RMSE",
+    "regression_name": "production",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": 2.6156939615267087
+  },
+  {
+   "id": "336d6a048ceecd4a2c6bf528f84ce5c0",
+   "metric_name": "MeanError(regression_name=production,error_plot=True,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MeanError",
+    "regression_name": "production",
+    "error_plot": true,
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": {
+    "mean": 0.004561009801693316,
+    "std": 2.6266572866931126
+   }
+  },
+  {
+   "id": "ce391d647cdb4412b649acc36077e8a1",
+   "metric_name": "R2Score(regression_name=production,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:R2Score",
+    "regression_name": "production",
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": 0.9294447747609794
+  },
+  {
+   "id": "8c3a19c4a364953e13f60ea8d2a81c80",
+   "metric_name": "MAE(regression_name=persistence,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MAE",
+    "regression_name": "persistence",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": {
+    "mean": 2.519460494357893,
+    "std": 1.9381225174133851
+   }
+  },
+  {
+   "id": "84a51bda7239a44a583025b67074488f",
+   "metric_name": "RMSE(regression_name=persistence,error_plot=False,error_distr=True,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:RMSE",
+    "regression_name": "persistence",
+    "error_plot": false,
+    "error_distr": true,
+    "error_normality": false
+   },
+   "value": 3.1737513162970687
+  },
+  {
+   "id": "a67808738f34d364456ca32d1cafc323",
+   "metric_name": "MeanError(regression_name=persistence,error_plot=True,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:MeanError",
+    "regression_name": "persistence",
+    "error_plot": true,
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": {
+    "mean": 0.3781920650664034,
+    "std": 3.164349975802752
+   }
+  },
+  {
+   "id": "f4f0a91a47df4816109f1e2c9289c802",
+   "metric_name": "R2Score(regression_name=persistence,error_distr=False,error_normality=False)",
+   "config": {
+    "type": "evidently:metric_v2:R2Score",
+    "regression_name": "persistence",
+    "error_distr": false,
+    "error_normality": false
+   },
+   "value": 0.8961273740207515
+  }
+ ],
+ "tests": []
+}
