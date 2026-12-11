@@ -6,11 +6,11 @@ This repository has two independently runnable Python test suites, one for each 
 
 | Area | Test modules | Collected pytest items | Primary test level |
 | --- | ---: | ---: | --- |
-| Inner loop | 6 | 1,449 | Action-contract matrix and unit tests |
-| Outer loop | 2 | 87 | Action contracts, unit tests, and command-level tests |
-| Total | 8 | 1,536 | Isolated/local tests |
+| Inner loop | 8 | 1,667 | Action-contract matrix and unit tests |
+| Outer loop | 5 | 334 | Action contracts, unit tests, and command-level tests |
+| Total | 13 | 2,001 | Isolated/local tests |
 
-The item count is from `pytest --collect-only` on 2026-08-05. It is higher than the number of test functions because the inner-loop contract tests are heavily parameterized across commands and inputs.
+The item count is from `pytest --collect-only` on 2026-12-08. It is higher than the number of test functions because the inner-loop contract tests are heavily parameterized across commands and inputs.
 
 ## Test Approach
 
@@ -29,12 +29,12 @@ The inner-loop action manages Azure ML asset and endpoint operations. Its test s
 
 | Test module | Items | What it verifies |
 | --- | ---: | --- |
-| [`inner-loop/test_action_contract.py`](../inner-loop/test_action_contract.py) | 1,512 | The complete 30-command action matrix: all applicable action inputs are forwarded, non-applicable and unsupported inputs are rejected without leaking values, required inputs and aliases are validated, blanks are omitted, and legacy invocation remains compatible. It also verifies `action.yaml` exposure, Docker/direct entrypoints, lazy import behavior, and exact agreement between the action contract and the Typer/Click command tree. |
-| [`inner-loop/test_arm.py`](../inner-loop/test_arm.py) | 38 | ARM URL construction, API-version use, pagination, registry resource-group discovery, error redaction, integer-version parsing and selection, archived-version counting, and archived-container recovery behavior. Requests are handled by a recording fake transport. |
+| [`inner-loop/test_action_contract.py`](../inner-loop/test_action_contract.py) | 1,513 | The complete 30-command action matrix: all applicable action inputs are forwarded, non-applicable and unsupported inputs are rejected without leaking values, required inputs and aliases are validated, blanks are omitted, and legacy invocation remains compatible. It also verifies `action.yaml` exposure, Docker/direct entrypoints, lazy import behavior, and exact agreement between the action contract and the Typer/Click command tree. |
+| [`inner-loop/test_arm.py`](../inner-loop/test_arm.py) | 44 | ARM URL construction, API-version use, pagination, registry resource-group discovery, error redaction, integer-version parsing and selection, archived-version counting, and archived-container recovery behavior. Requests are handled by a recording fake transport. |
 | [`inner-loop/test_batch_lifecycle.py`](../inner-loop/test_batch_lifecycle.py) | 22 | Batch endpoint and deployment creation, tag handling, GitHub outputs, idempotent default-deployment changes, concurrent-change protection, update verification, promotion/rollback, and pinned deployment invocation. |
 | [`inner-loop/test_deploy_feature_store.py`](../inner-loop/test_deploy_feature_store.py) | 14 | Managed feature store client routing, feature set and entity deployment, version assignment, YAML validation, output references, and preservation of existing `.amlignore` files. |
-| [`inner-loop/test_deploy_versioning.py`](../inner-loop/test_deploy_versioning.py) | 3 | Data-asset version assignment from existing workspace versions, ignoring non-integer versions, and the no-existing-asset case. |
-| [`inner-loop/test_share.py`](../inner-loop/test_share.py) | 2 | Registry share verification retries, including delayed ARM visibility and the diagnostic raised after the retry window expires. |
+| [`inner-loop/test_deploy_versioning.py`](../inner-loop/test_deploy_versioning.py) | 27 | Data-asset version assignment from existing workspace versions, ignoring non-integer versions, and the no-existing-asset case. |
+| [`inner-loop/test_share.py`](../inner-loop/test_share.py) | 7 | Registry share verification retries, including delayed ARM visibility and the diagnostic raised after the retry window expires. |
 | [`inner-loop/test_util.py`](../inner-loop/test_util.py) | 39 | Credential scope routing for ARM, Azure ML, and storage tokens, the denied-storage-request hint, `GITHUB_OUTPUT` writing, safe tag parsing, and Azure ML asset-reference parsing for simple, workspace, and registry forms. |
 | [`inner-loop/test_waitfor_job.py`](../inner-loop/test_waitfor_job.py) | 1 | Separate routing of ARM and Azure ML tokens for job polling. |
 
@@ -47,8 +47,10 @@ The outer-loop action evaluates model evidence, compares runs, and reports decis
 | Test module | Items | What it verifies |
 | --- | ---: | --- |
 | [`outer-loop/test_action_contract.py`](../outer-loop/test_action_contract.py) | 13 | The five registered commands, action-mode dispatch, action-input classification and forwarding, required alternatives, rejected unsupported/inapplicable inputs without secret leakage, YAML environment mapping, CLI command-tree consistency, and separation of Docker and direct CLI entrypoints. |
-| [`outer-loop/test_outer.py`](../outer-loop/test_outer.py) | 72 | Weighted candidate scoring and metric directions; policy threshold, priority, and default decisions; fail-closed monitoring-evidence checks; deterministic decision outputs; `evaluate gate` threshold boundaries; backend selection; and Azure ML/MLflow proxy request, pagination, filtering, normalization, parent-child run selection, missing-resource, and missing-metric handling. |
-| [`outer-loop/test_evidently_gate.py`](../outer-loop/test_evidently_gate.py) | 40 | `evaluate gate` and `compare candidates` with `evidence-source: evidently`, driven by Evidently 0.7.23 REST responses recorded in `outer-loop/testdata/evidently/`: thresholds-file parsing (flat and v2), comparative rules and missing series, Evidently test outcomes, report selection by tag and job identity, fail-closed identity/freshness/sample checks, bearer-token use without echoing it, outputs, `fail-on` exit codes, and rejected input combinations. For `compare candidates`: candidate selection (newest report per job, unmatched `run-ids`), ranking-file validation, ranking of trusted candidates, exclusion reason codes, missing metrics not scored as 0, and no partial ranking on service errors. |
+| [`outer-loop/test_outer.py`](../outer-loop/test_outer.py) | 85 | Weighted candidate scoring and metric directions; policy threshold, priority, and default decisions; fail-closed monitoring-evidence checks; deterministic decision outputs; `evaluate gate` threshold boundaries; backend selection; and Azure ML/MLflow proxy request, pagination, filtering, normalization, parent-child run selection, missing-resource, and missing-metric handling. |
+| [`outer-loop/test_evidently_backend.py`](../outer-loop/test_evidently_backend.py) | 80 | Evidently REST client and parsing primitives: URL and project UUID validation, in-cluster token rules, bearer-token transport and HTTP/network/non-JSON error mapping without secret leakage, report list/metadata/timestamp parsing (including null metadata handling), snapshot v2 metric and test parsing, and finite `numeric()` coercion. |
+| [`outer-loop/test_evidently_gate.py`](../outer-loop/test_evidently_gate.py) | 91 | `evaluate gate` with `evidence-source: evidently`, driven by Evidently 0.7.23 REST responses recorded in `outer-loop/testdata/evidently/`: flat and v2 thresholds-file parsing (including NaN/inf/bool rejection), inclusive min/max and comparative `beat` / `max_regression` (relative and absolute, minimize and maximize) boundaries, missing/invalid/ambiguous metrics and missing-series handling, Evidently test outcomes, report selection by tag and job identity, fail-closed identity/freshness (`observed_at` fallback, naive/malformed/future timestamps) and sample-count (`sample_count` metadata and `RowCount` fallback) checks, duplicate `expected-tags` rejection, bearer-token and in-cluster tokenless handling, outputs, `fail-on` exit codes, and CLI option validation. |
+| [`outer-loop/test_evidently_compare.py`](../outer-loop/test_evidently_compare.py) | 65 | `compare candidates` with `evidence-source: evidently`: ranking-file validation (primary-only defaults, per-metric `directions`, zero/negative/NaN/bool/overflowing weights, unsupported keys), candidate selection (newest report per job, `aip.job.root` fallback to report ID, duplicate `run-ids` deduplication, candidate-limit truncation), metric extraction and missing/invalid/ambiguous exclusion, weighted scoring and score tie-breaking, single-report 404 exclusion vs service-error abort (401/403/500/network/non-JSON), `RowCount` fallback, in-cluster tokenless handling, outputs, step-summary truncation notes, and CLI option validation. |
 
 Several outer-loop tests invoke commands through `CliRunner`. These are local integration-style tests of parsing, validation, output, and exit codes, while still mocking backend calls.
 
@@ -89,7 +91,7 @@ No checked-in GitHub Actions workflow runs these tests. The repository's only wo
 There is no configured coverage-reporting tool or minimum coverage threshold. The current test suite does not include:
 
 - Live Azure ML workspace, registry, endpoint, job, or managed identity tests.
-- Live MLflow service compatibility tests.
+- Live MLflow or Evidently service compatibility tests.
 - Docker-container execution tests for the action entrypoints.
 - A pull-request or continuous-integration test workflow.
 - Browser, UI, performance, load, or security scanning tests.

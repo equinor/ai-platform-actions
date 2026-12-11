@@ -589,10 +589,12 @@ Built from `Dockerfile` using `astral/uv:python3.12-bookworm-slim` as the base i
 
 ### Authentication
 
-Two modes are supported:
+Two modes are supported for the MLFlow backend (`evidence-source: mlflow`, the default):
 
 1. **Token-based** (recommended in GitHub Actions): pass `token` and `expires-on` from an upstream `azLogin` step. The token is wrapped in a `StaticTokenCredential` and used for all Azure SDK calls. This mode works with the `MLFlowProxyClient` backend.
 2. **DefaultAzureCredential** (local development and AzureML backend): when `token` is omitted, or when using an `azureml://` tracking URI, the standard Azure credential chain is used. The `AzureMLBackend` always uses this path, resolving credentials from the environment variables set by `azLogin`.
+
+The Evidently backend (`evidence-source: evidently`, `evaluate gate` / `compare candidates` only) does not use Azure credentials at all: `evidently-token` is sent verbatim as an `Authorization: Bearer` header on every request. It is required for an external `https://` gateway and not needed (and not read) for an in-cluster `http://*.svc.cluster.local` service — see [`validate_evidently_url`/`evidently_requires_token`](src/aip/outer/evidently_backend.py).
 
 ### MLFlow backends
 
@@ -600,3 +602,10 @@ Two modes are supported:
 |---------------------------|---------|------|
 | `https://` or `http://` | `MLFlowProxyClient` — authenticated HTTP calls to the proxy REST API | Bearer token from `token`/`expires-on` or DefaultAzureCredential |
 | `azureml://` | `AzureMLBackend` — converts URI to `https://` and calls the MLflow REST API directly; no `azureml-mlflow` SDK dependency | Bearer token via `AML_SCOPE` — same mechanism as proxy client, fully compatible with `token`/`expires-on` from `azLogin` |
+
+### Evidently backend
+
+| Input `evidently-url` | Backend | Auth |
+|------------------------|---------|------|
+| `https://` (external gateway) | `evidently_backend` — read-only calls to the Evidently UI REST API (report list and JSON snapshot download) | `evidently-token` sent as `Authorization: Bearer`; required |
+| `http://*.svc.cluster.local` or loopback | Same client, in-cluster | No token required or sent |
