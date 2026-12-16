@@ -2,6 +2,21 @@
 
 This guide demonstrates how to use the public actions in this repository to create a simple, efficient CI/CD pipeline for deploying AzureML assets from a typical MLOps repository structure.
 
+## Container output
+
+All [inner-loop](inner-loop/README.md#container-output) and
+[outer-loop](outer-loop/README.md#container-output) commands accept
+`--output json` after the verb and subject. Omitting the flag or specifying
+`--output github` preserves GitHub behavior, even outside Actions.
+
+In JSON mode, read stdout separately from stderr. A completed result is one
+newline-terminated JSON object with the same keys and string values as the
+action outputs. Multiline summaries remain strings, as do JSON-encoded fields
+such as `reasons`. A successful command with no fields returns `{}`. Logs go
+to stderr; neither `GITHUB_OUTPUT` nor `GITHUB_STEP_SUMMARY` is written.
+Check the exit code as well as the result: a completed decision can have a
+nonzero exit code, while errors before a result leave stdout empty.
+
 ## Example Repository Structure
 
 Suppose your repository is named `unified-structure` and has the following layout:

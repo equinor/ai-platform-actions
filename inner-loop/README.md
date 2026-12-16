@@ -6,6 +6,21 @@ A unified GitHub Action for Azure ML operations using typer for clean command ro
 
 The Inner Loop action consolidates various Azure ML operations (deploy, share, waitfor) for different resource types (data, environment, component, model, job) into a single, flexible action. It uses typer to provide a clean, intuitive CLI-style interface.
 
+## Container output
+
+Every command defaults to GitHub output (`--output github`). For applications,
+append `--output json` to the command. With Azure credentials configured:
+
+```bash
+docker run --rm -v "$PWD:/assets" inner-loop deploy data /assets/data.yaml \
+  -s "$SUBSCRIPTION" -g "$RESOURCE_GROUP" -w "$WORKSPACE" --output json
+```
+
+Stdout contains one object, for example
+`{"reference":"azureml:orders:3","version":"3","resource-id":"<resource ID>"}`.
+Keys and string values match the GitHub outputs. Progress goes to stderr.
+See the [container output contract](../how-to-use.md#container-output).
+
 ## Implementation Status
 
 **✅ FULLY IMPLEMENTED** - All deploy, share, waitfor, and delete operations are complete and ready for production use.

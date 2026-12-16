@@ -479,7 +479,7 @@ class TestEvidence:
 
 class TestEvidentlyGateCli:
     @staticmethod
-    def _run(args: list[str], tmp_path: Path, reports=None, thresholds=PROMOTION_GATE):
+    def _run(args: list[str], tmp_path: Path, reports=None, thresholds=PROMOTION_GATE, cli=runner):
         output_file = tmp_path / "out.txt"
         thresholds_path = tmp_path / "gate.yaml"
         thresholds_path.write_text(json.dumps(thresholds))
@@ -492,9 +492,29 @@ class TestEvidentlyGateCli:
         args = [str(thresholds_path) if a == "THRESHOLDS" else a for a in args]
         with patch("aip.outer.evaluate.EvidentlyClient", return_value=client), \
              patch.dict("os.environ", {"GITHUB_OUTPUT": str(output_file), "GITHUB_STEP_SUMMARY": str(tmp_path / "s.md")}):
-            result = runner.invoke(outer_app, base + args)
+            result = cli.invoke(outer_app, base + args)
         outputs = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
         return result, outputs, client
+
+    @pytest.mark.parametrize("extra, code, reason", [
+        ([], 1, "below_min:R2Score"),
+        (["--run-id", "unknown_job"], 2, "no_report"),
+    ])
+    def test_json_preserves_rejected_decision_without_github_writes(self, tmp_path, extra, code, reason):
+        for name in ("out.txt", "s.md"):
+            (tmp_path / name).write_bytes(b"unchanged")
+        result, outputs, _ = self._run(
+            ["--report-tag", "demo-performance", "--thresholds-file", "THRESHOLDS",
+             *extra, "--output", "json"],
+            tmp_path, thresholds={"R2Score": {"min": 0.99}}, cli=CliRunner(mix_stderr=False),
+        )
+        assert result.exit_code == code, result.output
+        decision = json.loads(result.stdout)
+        assert json.loads(decision["reasons"]) == [reason]
+        assert "\n" in decision["summary"]
+        assert "Overall result" in result.stderr
+        assert outputs == "unchanged"
+        assert (tmp_path / "s.md").read_bytes() == b"unchanged"
 
     def test_pass_writes_outputs_and_sends_bearer_token(self, tmp_path):
         result, outputs, client = self._run(

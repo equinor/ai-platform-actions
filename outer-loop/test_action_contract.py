@@ -241,7 +241,7 @@ class TestOuterActionContract(unittest.TestCase):
                     for option in parameter.opts
                     if option.startswith("--")
                 }
-                self.assertEqual(actual_options, {f"--{name}" for name in spec.option_inputs})
+                self.assertEqual(actual_options, {f"--{name}" for name in spec.option_inputs} | {"--output"})
                 actual_required = {
                     option
                     for parameter in options

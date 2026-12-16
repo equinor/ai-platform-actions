@@ -10,15 +10,20 @@ Provides:
 - Auth helpers (token credential, DefaultAzureCredential passthrough)
 """
 
+import json
 import os
+import sys
 import time
 import uuid
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any, Optional, Protocol, runtime_checkable
 
+import click
 import requests
 import typer
 import yaml
+from typer.core import TyperCommand
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from azure.core.credentials import AccessToken
@@ -515,6 +520,33 @@ def load_yaml_file(path: str, label: str) -> dict:
 # GitHub Actions integration
 # ---------------------------------------------------------------------------
 
+class OutputCommand(TyperCommand):
+    """Keep progress on stderr and collect one result per JSON invocation."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.params.append(click.Option(
+            ["--output"], type=click.Choice(["github", "json"]), default="github",
+            show_default=True, help="Write GitHub outputs or print JSON to stdout.",
+        ))
+
+    def invoke(self, ctx: click.Context):
+        if ctx.params.pop("output") == "github":
+            return super().invoke(ctx)
+
+        result: dict[str, str] = {}
+        ctx.meta["aip.json_output"] = result
+        try:
+            with redirect_stdout(sys.stderr):
+                value = super().invoke(ctx)
+        except click.exceptions.Exit as exc:
+            if result or exc.exit_code == 0:
+                print(json.dumps(result))
+            raise
+        print(json.dumps(result))
+        return value
+
+
 def github_output(outputs: dict[str, str]) -> None:
     """Write key=value pairs to GITHUB_OUTPUT.
 
@@ -528,6 +560,10 @@ def github_output(outputs: dict[str, str]) -> None:
 
     Single-line values use the simple ``key=value`` format.
     """
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None and "aip.json_output" in ctx.meta:
+        ctx.meta["aip.json_output"].update({key: str(value) for key, value in outputs.items()})
+        return
     env_file = os.environ.get("GITHUB_OUTPUT")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:
@@ -542,6 +578,9 @@ def github_output(outputs: dict[str, str]) -> None:
 
 def github_step_summary(markdown: str) -> None:
     """Append markdown content to the GitHub step summary."""
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None and "aip.json_output" in ctx.meta:
+        return
     env_file = os.environ.get("GITHUB_STEP_SUMMARY")
     if env_file:
         with open(env_file, "a", encoding="utf-8") as f:

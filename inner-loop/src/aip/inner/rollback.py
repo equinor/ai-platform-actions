@@ -11,6 +11,7 @@ from typing import Annotated, Optional
 import typer
 
 from .util import (
+    OutputCommand,
     empty_string_to_none,
     get_workspace_client,
     github_output,
@@ -20,7 +21,7 @@ from .batch import set_default_deployment
 app = typer.Typer()
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def batch_deployment(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -65,7 +66,7 @@ def batch_deployment(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_deployment(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],

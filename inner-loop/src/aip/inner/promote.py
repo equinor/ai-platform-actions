@@ -5,12 +5,12 @@ from typing import Annotated, Optional
 import typer
 
 from .batch import set_default_deployment
-from .util import empty_string_to_none, get_workspace_client, github_output
+from .util import OutputCommand, empty_string_to_none, get_workspace_client, github_output
 
 app = typer.Typer()
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def batch_deployment(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],

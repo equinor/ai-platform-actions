@@ -18,6 +18,7 @@ from .evidently_backend import EvidentlyClient, EvidentlyError, EvidentlyReport,
 from .evidently_cli import require_evidently_source, validate_evidently_options, validate_mlflow_source
 from .evidently_common import EvidenceSource, Reason, check_sample_count, validate_evidence
 from .util import (
+    OutputCommand,
     create_mlflow_client,
     empty_string_to_none,
     get_credential,
@@ -29,7 +30,7 @@ from .util import (
 app = typer.Typer()
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def candidates(
     ctx: typer.Context,
     ranking_criteria_file: Annotated[str, typer.Option("--ranking-criteria-file")],
