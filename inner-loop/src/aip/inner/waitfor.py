@@ -17,6 +17,7 @@ from .arm import (
     _get_rest_api_base_url,
 )
 from .util import (
+    OutputCommand,
     empty_string_to_none,
     get_workspace_client,
     load_safe_tags,
@@ -384,7 +385,7 @@ def _require_version(subject: str, version: Optional[str]) -> str:
     return version
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def data(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -434,7 +435,7 @@ def data(
     _emit_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def environment(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -484,7 +485,7 @@ def environment(
     _emit_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def component(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -534,7 +535,7 @@ def component(
     _emit_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def model(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -584,7 +585,7 @@ def model(
     _emit_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def job(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -634,7 +635,7 @@ def job(
     _emit_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_endpoint(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -682,7 +683,7 @@ def online_endpoint(
     _emit_endpoint_github_output(entity)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_deployment(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -738,7 +739,7 @@ def online_deployment(
     _emit_deployment_github_output(entity, endpoint_name)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def sweep_job(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -818,7 +819,7 @@ def sweep_job(
     github_output(output)
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def feature_set(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],

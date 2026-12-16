@@ -6,6 +6,7 @@ import typer
 from typing import Annotated, Optional
 
 from .util import (
+    OutputCommand,
     get_workspace_client,
     github_output,
     get_deployment_ref_properties,
@@ -14,7 +15,7 @@ from .util import (
 app = typer.Typer()
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_endpoint(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -51,7 +52,7 @@ def online_endpoint(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_deployment(
     subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
     resource_group: Annotated[str, typer.Option("--resource-group", "-g")],

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from unittest.mock import patch
 
 import click
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from aip.inner.action_entrypoint import (
     ACTION_INPUTS,
@@ -104,6 +107,31 @@ def _legacy_argv(
     for option, input_name in LEGACY_OPTION_INPUTS.items():
         argv.extend((option, values[input_name]))
     return argv
+
+
+def test_json_and_default_output_are_isolated(tmp_path):
+    from aip.inner.main import app
+
+    output_file = tmp_path / "outputs"
+    output_file.write_text("existing=value\n")
+    env = {"GITHUB_OUTPUT": str(output_file)}
+    args = ["delete", "online-endpoint", "example", "-s", "sub", "-g", "group", "-w", "ws"]
+    runner = CliRunner()
+    with patch("aip.inner.delete.get_workspace_client") as client:
+        invalid = runner.invoke(app, [*args, "--output", "xml"], env=env)
+        assert invalid.exit_code == 2
+        client.assert_not_called()
+
+        result = runner.invoke(app, [*args, "--output", "json"], env=env)
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout) == {"deleted": "true", "endpoint-name": "example"}
+        assert "Deleting online endpoint" in result.stderr
+        assert output_file.read_text() == "existing=value\n"
+
+        default = runner.invoke(app, args, env=env)
+        assert default.exit_code == 0, default.output
+        assert "Deleting online endpoint" in default.stdout
+        assert output_file.read_text() == "existing=value\ndeleted=true\nendpoint-name=example\n"
 
 
 def test_legacy_deploy_data_omits_empty_unrelated_options_before_cli_import():
@@ -399,7 +427,7 @@ def test_matrix_exactly_matches_click_tree():
             for option in parameter.opts
             if option.startswith("--")
         }
-        expected_options = set(spec.cli_options.values())
+        expected_options = set(spec.cli_options.values()) | {"--output"}
         assert actual_options == expected_options, command
         assert len(arguments) == 1, command
         argument_name = arguments[0].name

@@ -10,6 +10,7 @@ from typing import Annotated, Optional
 import typer
 
 from .util import (
+    OutputCommand,
     create_mlflow_client,
     empty_string_to_none,
     get_credential,
@@ -20,7 +21,7 @@ from .util import (
 app = typer.Typer()
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def experiment(
     mlflow_url: Annotated[str, typer.Option("--mlflow-url")],
     experiment_name: Annotated[str, typer.Option("--experiment-name")],

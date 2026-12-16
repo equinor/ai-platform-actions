@@ -8,6 +8,20 @@ A unified GitHub Action for ML experiment analytics and evaluation: evaluate gat
 
 The Outer Loop action provides a single entry point for all post-training and production-monitoring workflows. It uses a `verb` + `subject` pattern (e.g. `evaluate gate`, `compare candidates`) to route requests to the appropriate command module. Authentication is handled via a token from the `azLogin` action or, when running locally, via `DefaultAzureCredential`. All metric data is read through an MLFlow backend — either an **MLFlow proxy** service or directly from an **AzureML workspace tracking URI** — except that `evaluate gate` and `compare candidates` can instead read published **Evidently** reports. The action does not call Azure ML directly except where noted.
 
+### Container output
+
+Every command defaults to GitHub output (`--output github`). To consume a
+result in an application, configure authentication in the container and run:
+
+```bash
+docker run --rm outer-loop report experiment --mlflow-url "$MLFLOW_URL" \
+  --experiment-name "$EXPERIMENT" --output json
+```
+
+Parse stdout as one object. For this command, `summary` contains the Markdown
+report. A rejected gate or missing evidence can return a result with exit code
+1 or 2. See the [container output contract](../how-to-use.md#container-output).
+
 ### Commands
 
 | Verb | Subject | Purpose |

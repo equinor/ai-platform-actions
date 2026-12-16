@@ -3,15 +3,19 @@ Utility functions for Inner Loop Action
 """
 
 import datetime
+import json
 import os
 import re
 import secrets
+import sys
 from collections import namedtuple
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
+import click
 import yaml
+from typer.core import TyperCommand
 from azure.ai.ml import MLClient
 from azure.core.credentials import AccessToken
 from azure.identity import DefaultAzureCredential
@@ -100,15 +104,41 @@ def get_registry_client(
         registry_name=registry_name
     )
 
-def github_output(output: dict[str,str])->None:
-        # Set GitHub Action outputs
-        if 'GITHUB_OUTPUT' in os.environ:
-            with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
-                for key,value in output.items():
-                    f.write(f"{key}={value}\n")
-                    #f.write(f"resource-id={resource_id}\n")
-                    #f.write(f"component-ref={component_ref_output}\n")
-                    #f.write(f"component-version={shared_component.version}\n")
+class OutputCommand(TyperCommand):
+    """Keep progress on stderr and collect one result per JSON invocation."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.params.append(click.Option(
+            ["--output"], type=click.Choice(["github", "json"]), default="github",
+            show_default=True, help="Write GitHub outputs or print JSON to stdout.",
+        ))
+
+    def invoke(self, ctx: click.Context):
+        if ctx.params.pop("output") == "github":
+            return super().invoke(ctx)
+
+        result: dict[str, str] = {}
+        ctx.meta["aip.json_output"] = result
+        try:
+            with redirect_stdout(sys.stderr):
+                value = super().invoke(ctx)
+        except click.exceptions.Exit as exc:
+            if result or exc.exit_code == 0:
+                print(json.dumps(result))
+            raise
+        print(json.dumps(result))
+        return value
+
+
+def github_output(output: dict[str, str]) -> None:
+    ctx = click.get_current_context(silent=True)
+    if ctx is not None and "aip.json_output" in ctx.meta:
+        ctx.meta["aip.json_output"].update({key: str(value) for key, value in output.items()})
+    elif "GITHUB_OUTPUT" in os.environ:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            for key, value in output.items():
+                f.write(f"{key}={value}\n")
 
 def get_new_asset_version():
     dt_now_str = datetime.datetime.now().isoformat().replace('T','-').replace(':','-').replace('.','-')

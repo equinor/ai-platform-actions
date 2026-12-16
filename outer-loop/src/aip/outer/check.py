@@ -13,6 +13,7 @@ import typer
 
 from .evidence import validate_monitoring_evidence
 from .util import (
+    OutputCommand,
     create_mlflow_client,
     empty_string_to_none,
     get_credential,
@@ -32,7 +33,7 @@ KNOWN_SIGNALS = {
 }
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def monitoring(
     mlflow_url: Annotated[str, typer.Option("--mlflow-url")],
     model_name: Annotated[Optional[str], typer.Option("--model-name", callback=empty_string_to_none)] = None,

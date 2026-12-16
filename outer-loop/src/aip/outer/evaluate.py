@@ -21,6 +21,7 @@ from .evidently_backend import EvidentlyClient, EvidentlyError, parse_metrics, p
 from .evidently_cli import require_evidently_source, validate_evidently_options, validate_mlflow_source
 from .evidently_common import EvidenceSource, Reason, validate_evidence
 from .util import (
+    OutputCommand,
     create_mlflow_client,
     empty_string_to_none,
     get_credential,
@@ -66,7 +67,7 @@ class FailOn(str, Enum):
     error = "error"
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def gate(
     ctx: typer.Context,
     mlflow_url: Annotated[Optional[str], typer.Option("--mlflow-url", callback=empty_string_to_none)] = None,
@@ -426,7 +427,7 @@ def _resolve_child_run_id(
 # evaluate policy (US9)
 # ---------------------------------------------------------------------------
 
-@app.command()
+@app.command(cls=OutputCommand)
 def policy(
     mlflow_url: Annotated[str, typer.Option("--mlflow-url")],
     policy_config_file: Annotated[str, typer.Option("--policy-config-file")],

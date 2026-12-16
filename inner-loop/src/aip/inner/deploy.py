@@ -35,6 +35,7 @@ from azure.core.polling import LROPoller
 import typer
 from typing import Annotated, Any, Optional
 from .util import (
+    OutputCommand,
     get_workspace_client, 
     get_registry_client,
     github_output, 
@@ -53,7 +54,7 @@ import re
 
 app = typer.Typer()
 
-@app.command()
+@app.command(cls=OutputCommand)
 def data(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -123,7 +124,7 @@ def data(
         "resource-id":data_result.id
     })
 
-@app.command()
+@app.command(cls=OutputCommand)
 def environment(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -210,7 +211,7 @@ def environment(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def component(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -289,7 +290,7 @@ def component(
        "resource-id":component_result.id
     })
 
-@app.command()
+@app.command(cls=OutputCommand)
 def model(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -380,7 +381,7 @@ def model(
         "resource-id":model_result.id
     })
 
-@app.command()
+@app.command(cls=OutputCommand)
 def job(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -480,7 +481,7 @@ def job(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def sweep_job(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -567,7 +568,7 @@ def _feature_set_spec_folder(feature_set_config) -> Optional[Path]:
     return folder
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def feature_set(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -659,7 +660,7 @@ def feature_set(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def feature_store_entity(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -720,7 +721,7 @@ def feature_store_entity(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_endpoint(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -793,7 +794,7 @@ def online_endpoint(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def online_deployment(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -921,7 +922,7 @@ def online_deployment(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def batch_endpoint(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -961,7 +962,7 @@ def batch_endpoint(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def batch_deployment(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],
@@ -1007,7 +1008,7 @@ def batch_deployment(
 
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def schedule(
         subscription_id: Annotated[str, typer.Option("--subscription", "-s")],
         resource_group: Annotated[str, typer.Option("--resource-group", "-g")],

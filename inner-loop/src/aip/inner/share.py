@@ -7,6 +7,7 @@ import typer
 from collections.abc import Callable, Sequence
 from typing import Optional, Annotated
 from .util import (
+    OutputCommand,
     get_new_asset_version,
     get_registry_client,
     get_workspace_client,
@@ -129,7 +130,7 @@ def _share_model_with_version_retry(
     raise RuntimeError("Unreachable model share retry state")
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def data(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -254,7 +255,7 @@ def data(
     })
 
 
-@app.command()
+@app.command(cls=OutputCommand)
 def environment(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -380,7 +381,7 @@ def environment(
         "resource-id":environment_result.id
     })
 
-@app.command()
+@app.command(cls=OutputCommand)
 def model(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
@@ -493,7 +494,7 @@ def model(
         "resource-id":model_result.id
     })
 
-@app.command()
+@app.command(cls=OutputCommand)
 def component(
         subscription_id: Annotated[str, typer.Option("--subscription","-s")],
         resource_group: Annotated[str, typer.Option("--resource-group","-g")],
