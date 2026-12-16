@@ -2,13 +2,14 @@
 
 How work should move from a feature branch, through review and merge, into a dispatched release that publishes Docker images and pins the action definitions to their digests.
 
-> Repository snapshot: 2026-07-30 — Branch: `ol-eval-gate-and-comp`.
-> A styled, printable version of this document is available at [build-and-releaseguidance.html](build-and-releaseguidance.html).
+> **Releasing now?** Use the [release runbook](#release-runbook) on `main`.
+> One dispatch prepares the images and waits. An AI-Platform Admin must run the command in the
+> **prepare** summary **before** approving `release-promotion`. Do not rerun a legacy workflow.
 
 ## Contents
 
 - [Recommended strategy](#recommended-strategy)
-- [Verified current state](#verified-current-state)
+- [Required GitHub settings](#required-github-settings)
 - [Delivery flow](#delivery-flow)
 - [Pull requests](#pull-requests)
 - [Merging](#merging)
@@ -22,44 +23,44 @@ How work should move from a feature branch, through review and merge, into a dis
 
 ## Recommended strategy
 
-**Use a mainline workflow with a dispatched release.** Branch from `main`, open a PR back to `main`, run the relevant tests and both Docker builds before merge, merge only reviewed green work, then run the `Release` workflow manually. Merging, pushing a tag, or drafting a GitHub Release publishes nothing. The workflow dispatch is the single deployment action, and the workflow itself creates the tag and the release.
+**Use a mainline workflow with a dispatched release.** Branch from `main`, open a PR back to `main`, run the relevant tests and both Docker builds before merge, merge only reviewed green work, then run the `Release` workflow manually. Merging does not start a release.
 
-One dispatch does five things in order: build and push both images, rewrite both `action.yaml` files to reference the published image digests, commit that on a new `release/<version>` branch, tag it, and publish the GitHub Release. A consumer pinned to a release tag therefore pulls a fixed image instead of building a Dockerfile at job start.
-
-The older GitFlow text in the root README describes feature work through `develop`, but `develop` is not the integration branch. Recent releases and PRs have gone directly to `main`.
+One dispatch coordinates three steps: the runner prepares a pinned release branch, an authorized
+maintainer publishes the Git tags and GitHub Release, and the approved job promotes the same
+image digests in GHCR. The runner never writes Git tags. A consumer pinned to a release tag
+pulls a fixed image instead of building a Dockerfile at job start.
 
 | Status | Guidance |
 | --- | --- |
 | ✅ Use now | Short-lived branch → PR to `main` → validated merge → `Release` workflow dispatch. |
 | ⚠️ Know this | The release commit lives only on `release/<version>` and is never merged back, so `main` always carries `image: Dockerfile`. |
-| ❌ Do not do | Do not create release tags or GitHub Releases by hand. The workflow aborts if the tag or the release branch already exists. |
+| ❌ Do not do | Do not pre-create a release branch, tag or GitHub Release. Never disable tag rules or reuse an exact version to retry. |
 
-## Verified current state
+## Required GitHub settings
 
-Workflow, script, action, Dockerfile, and tag facts were read from the local repository on 2026-07-30. Rows marked *(GitHub-side)* were last checked through `gh` on 2026-07-23 and have not been re-verified; GitHub settings change independently of this file.
+Maintain these **Active** [tag rulesets](https://github.com/equinor/ai-platform-actions/settings/rules).
+Evaluate only records violations. Matching rules apply together; the team exception on creation
+does not allow a published exact tag to be overwritten.
 
-| Area | Observed behavior | Operational meaning |
+| Target | Restriction | Always allow |
 | --- | --- | --- |
-| Release workflow | [`.github/workflows/release.yaml`](../.github/workflows/release.yaml), named `Release`. It is the only workflow file in the repository. | All build and publish behavior is in one job. There is no PR workflow. |
-| Trigger | `workflow_dispatch` with `version`, `source-ref` (default `main`), and `update-major-tag` (default `true`). | A human starts every release. Pushes, merges, tag pushes, and manually created releases publish nothing. |
-| Permissions | `contents: write`, `packages: write`. | The job pushes a branch and tags, creates a release, and pushes images using `GITHUB_TOKEN`. No extra registry secret. |
-| Version validation | `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`, hard failure otherwise. | `v1.1.2` and `v1.1.2-rc1` are accepted; `1.1.2` and `v1.1` are rejected before anything is published. |
-| Release immutability | The job aborts if `refs/tags/<version>` or `refs/heads/release/<version>` already exists on the remote. | An exact version cannot be re-cut. A late failure usually forces a new version number. |
-| Image build | Two sequential `docker/build-push-action@v6` steps, `inner-loop` then `outer-loop`. No matrix. | If inner-loop fails, outer-loop never runs. If outer-loop fails, inner-loop is already published. |
-| Image tags | Always the exact version. Additionally `<major>` and `latest` only when the version has no prerelease suffix. | Prereleases cannot disturb the stable floating channels. |
-| Digest pinning | [`.github/scripts/pin_action_image.py`](../.github/scripts/pin_action_image.py) rewrites `runs.image` from `Dockerfile` to `docker://ghcr.io/equinor/ai-platform-actions/<loop>@sha256:…`. | The script fails unless the current value is exactly `Dockerfile`, so it cannot double-pin. |
-| Release commit | New branch `release/<version>`, one bot commit, an annotated tag on it, release created with `--target release/<version> --generate-notes`. | The release tag is **not** an ancestor of `main`. `git log main` will not contain it. |
-| Major tag | `git tag --force` and `git push --force`, gated on `update-major-tag` and a non-prerelease version. | `v1` is maintained automatically and points at the newest stable `v1.x.y` release commit. |
-| Action definitions on `main` | [inner-loop](../inner-loop/action.yaml) and [outer-loop](../outer-loop/action.yaml) both use `runs.using: docker` with `image: Dockerfile`. | `@main` consumers build the image in every job; release consumers pull a pinned digest. |
-| Local tags present | `v1.0.0-rc`, `v1.0.0`, `v1.0.1`, `v1.0.2`, `v1.0.3`, `v1.1.0`, `v1.1.1`, plus the floating `v1`. | The repository is on the `v1` major line. |
-| Version source | Both `pyproject.toml` files still declare `0.1.0`. | The Git tag is the only version of record. Package metadata is not synchronized to releases. |
-| Dependency lock | inner-loop copies `uv.lock` and runs `uv sync --locked`; outer-loop copies only `pyproject.toml` and runs `uv sync`. | Outer-loop release images are not reproducible even though `outer-loop/uv.lock` is tracked. |
-| Branch enforcement *(GitHub-side)* | No repository rulesets; `main` reported no branch protection. | Reviews and checks are conventions, not controls. |
-| Merge settings *(GitHub-side)* | Merge commits, squash, and rebase all enabled. Auto-merge off. Branch auto-delete off. | Choose deliberately. Recent history uses merge commits. |
-| PR checks *(GitHub-side)* | GitHub CodeQL default setup is active. | CodeQL is the only automatic PR signal; no checked-in workflow runs the Python tests or Docker builds. |
+| `v*` | Restrict creations | AI-Platform Admins only |
+| `v*` | Restrict deletions | Nobody |
+| `v1` | Restrict updates and block force pushes | AI-Platform Admins only |
+| `v*` excluding **only** `v1` | Restrict updates and deletions, block force pushes | Nobody |
 
-> **What changed, and why old instructions are dangerous**
-> The previous `build-and-push-image.yaml` workflow was deleted in commit `d54d6dc`. It triggered on `release: published` and built a two-item matrix with `fail-fast: false`. Any instruction that says "publishing the GitHub Release starts the build", or that tells you to `git tag` and `gh release create` by hand, describes that removed workflow. Following it now pre-creates the refs that make the current workflow abort.
+Before introducing another major, cover its specific alias (for example `v2`) with the team-only
+promotion rule **before** excluding it from immutability. Do not exclude `v1.*`.
+
+Under **Settings > Environments**, configure `release-promotion` for the selected **branch** `main`
+only, with AI-Platform Admins (`ai-platform-admins`) as required reviewer. Disable administrator
+bypass and allow self-review so the dispatching maintainer can approve after publishing.
+Check this configuration before the first dispatch; just naming an environment does not set up approval.
+
+`prepare` needs `contents: write` for the release branch and `packages: write` for candidate images.
+`promote` needs `contents: read` and `packages: write`. Give the repository Actions write access to
+both GHCR packages. Neither `GITHUB_TOKEN` nor environment approval grants the runner the maintainer's
+team membership. No personal token, bot exemption or new GitHub App is needed.
 
 ## Delivery flow
 
@@ -69,14 +70,16 @@ Workflow, script, action, Dockerfile, and tag facts were read from the local rep
 | 02 | PR | Target `main`. Document what, why, compatibility, and validation. |
 | 03 | Merge | Merge reviewed, tested work. Nothing is built or published. |
 | 04 | Dispatch | Run the `Release` workflow with a version and a source ref. |
-| 05 | Publish | The job pushes both images, pins the digests, creates and tags `release/<version>`, publishes the release, and moves `v<major>`. |
+| 05 | Prepare | The runner builds candidates and pushes `release/<version>` with both action definitions pinned. |
+| 06 | Publish | An AI-Platform Admin runs the helper locally to create the exact tag, publish the release and promote the eligible Git major. |
+| 07 | Approve | The reviewer approves `release-promotion`. The runner verifies Git publication before copying and verifying image tags. |
 
 > **Trigger boundary**
-> `workflow_dispatch` is the only trigger in the repository. Do not pre-create the tag or the GitHub Release; the workflow creates both, and pre-existing refs make it abort.
+> Start one `workflow_dispatch` per release. Do not start another dispatch while one is waiting for approval.
 
 ## Pull requests
 
-**Recommended:** use short-lived branches from `main`. The current repository behavior does not justify the additional `develop` and release-branch hops described in the root README.
+**Recommended:** use short-lived branches from `main`.
 
 ### Start and push a branch
 
@@ -149,7 +152,7 @@ gh pr checks --watch
 
 ## Merging
 
-**Current:** GitHub allows merge commits, squash, and rebase. Recent repository history uses merge commits. There is no enforced review count and no required status check.
+Follow the active `Protect main` ruleset. Recent repository history uses merge commits.
 
 **Recommended:** continue with merge commits until the team explicitly chooses a different history policy. This preserves PR boundaries and matches recent history. Do not mix methods casually within one release.
 
@@ -160,9 +163,6 @@ gh pr checks --watch
 3. The PR reports local Python tests and Docker builds.
 4. The branch is up to date enough that the tested result represents the merge result.
 5. Breaking changes and release-version implications are called out.
-
-> ❌ **Repository controls are weaker than the README claims**
-> As analyzed, a direct push or an unreviewed merge is technically possible. Treat the gate above as mandatory team procedure until branch protection is configured.
 
 ### After merge
 
@@ -177,32 +177,29 @@ git push origin --delete feature/<short-description>
 
 ## The Release workflow
 
-The only checked-in workflow is [`.github/workflows/release.yaml`](../.github/workflows/release.yaml). One job builds the images, pins the action definitions to them, and creates the release.
+The [Release workflow](../.github/workflows/release.yaml) serializes runs, including the wait for approval.
+It uses the [release script](../.github/scripts/release.py) for checks shared with the
+[maintainer helper](../.github/scripts/publish-release.ps1).
 
 ### Inputs
 
 | Input | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `version` | yes | — | Release tag, for example `v1.1.2` or `v1.1.2-rc1`. Regex-validated. |
-| `source-ref` | yes | `main` | Branch or commit the release is built from. |
-| `update-major-tag` | no | `true` | Move `v<major>` to this release. Skipped for prereleases. |
+| `version` | yes | — | Unused `vMAJOR.MINOR.PATCH` or prerelease, for example `v1.8.0-rc1`. |
+| `source-ref` | yes | `main` | `main` at dispatch, a merged branch name, or the full tested commit SHA reachable from `main`. |
+| `update-major-tag` | no | `true` | Promote the Git major and eligible image aliases. `false` opts out of **all** rolling channels, including GitHub Latest. |
 
 ### Step order and what each step commits you to
 
-The order matters operationally: images are pushed several steps before the release exists.
-
-| # | Step | Effect when it succeeds | State when it fails |
-| --- | --- | --- | --- |
-| 1 | Validate release inputs | Derives the major tag, the prerelease flag, and both image tag lists. | Nothing published. |
-| 2 | Checkout `source-ref` | Full history fetched. | Nothing published. |
-| 3 | Verify release refs are free | Confirms the tag and `release/<version>` do not exist on the remote. | Nothing published. |
-| 4 | Build and push inner-loop | inner-loop image pushed under every applicable tag. | Nothing published. |
-| 5 | Build and push outer-loop | outer-loop image pushed under every applicable tag. | **inner-loop is already published**, including `latest` and `v<major>` for stable versions. |
-| 6 | Pin action definitions | Both `action.yaml` files rewritten to digest references. | Both images published; no release. |
-| 7 | Create release branch and tag | `release/<version>` and the annotated tag pushed. | Both images published; no release. |
-| 8 | Publish GitHub release | Release created, marked prerelease when applicable. | Tag and branch exist, so the same version can no longer be re-run. |
-| 9 | Move major tag | `v<major>` force-updated to the release commit. | Release is complete; only the floating tag is stale. |
-| 10 | Report release | Job summary with release, commit, branch, and both digests. | Cosmetic. |
+1. `prepare` validates the version and source, checks remote refs, GitHub Releases and exact image tags,
+   and builds both candidates under `candidate-<source SHA>-<run ID>`. It pins the action definitions,
+   pushes the release branch and uploads a `release-record` artifact. No Git tag or stable image alias moves.
+2. The maintainer helper checks the run, branch tip, source parent, two pin-only changes and image digests.
+   It creates the annotated exact tag, publishes with `--verify-tag` and updates the eligible annotated Git
+   major using a lease on its previous remote tag object. It does not use or rewrite local tags.
+3. The approved job checks the publication and Git targets again, then copies both exact image tags
+   from the pinned digests. Only after both match does it update eligible floating image tags.
+   The job summary records the checked refs and digests.
 
 Runner is `ubuntu-latest` and no platform list is configured, so images are single-platform `linux/amd64`.
 
@@ -212,17 +209,16 @@ The namespace is `ghcr.io/equinor/ai-platform-actions`, and both loops always re
 
 | Version dispatched | Tags pushed for each loop |
 | --- | --- |
-| `v1.2.3` | `v1.2.3`, `v1`, `latest` |
+| `v1.2.3` (newest stable overall) | `v1.2.3`, `v1`, `latest` |
+| `v1.2.3` (newest in v1 with a newer major available) | `v1.2.3`, `v1` |
+| `v1.2.3` with `update-major-tag=false` | `v1.2.3` only |
 | `v1.2.3-rc1` | `v1.2.3-rc1` only |
 
 ### What does not publish anything
 
 - Pushing a feature branch, or opening or updating a PR.
 - Merging a PR into `main`.
-- Creating or pushing a Git tag by hand.
-- Creating a GitHub Release by hand.
-
-Only a `Release` workflow dispatch publishes. Creating the tag or the release manually is worse than inert: it makes the workflow abort at step 3 for that version.
+- Creating a Git tag or GitHub Release outside the helper does not run a build or promote images.
 
 ### Digest pinning
 
@@ -242,8 +238,8 @@ runs:
 
 The script rejects any reference that is not `ghcr.io/<path>@sha256:<64 hex>`, and rejects any file whose `runs.image` is not currently exactly `Dockerfile`. Together these guards mean a release cannot pin to a mutable tag and cannot re-pin an already pinned file.
 
-> ⚠️ **Images are published before the release exists**
-> Steps 4 and 5 push to GHCR before anything is tagged. A failure at step 6 or 7 leaves both images published, including moved `latest` and `v<major>` tags, with no release and no Git record of what they contain. See [Failure response](#failure-response).
+> A candidate image can exist without a release. Git and GHCR are separate systems, not one
+> transaction. If publication or approval is interrupted, use [Failure response](#failure-response).
 
 ## How and when to version
 
@@ -264,7 +260,7 @@ Dispatch a version such as `v1.2.0-rc1`. The workflow pushes only that exact ima
 - The intended set of changes is already merged into `main`.
 - The exact `source-ref` has passed the relevant tests and both Docker builds. **The release workflow runs no tests**; validation is entirely the operator's responsibility.
 - Public action-contract changes are documented.
-- The version number is unused. The workflow aborts if the tag or the release branch already exists.
+- The version number is unused. For an interrupted preparation, resume the original run instead.
 - Someone is available to watch the run and respond to a mid-run failure.
 
 ### Do not release merely because
@@ -275,18 +271,31 @@ Dispatch a version such as `v1.2.0-rc1`. The workflow pushes only that exact ima
 
 ## Release runbook
 
-The workflow performs the tagging, the release, and the floating-tag movement. The operator's job is everything before the dispatch and everything after the run.
+Use **PowerShell 7.3+** in the repository root with Git, Python 3.11+, `uv`, Docker Buildx and
+GitHub CLI. An AI-Platform Admin with repository write access must be available. Verify the signed-in
+account, [repository settings](#required-github-settings) and that there is no other release in progress.
+
+```powershell
+gh api user --jq .login
+docker buildx version
+gh run list --workflow release.yaml --limit 3
+```
 
 ### 1. Choose the SemVer increment
 
 Review changes since the latest release.
 
 ```powershell
-git fetch origin main --tags
-$Previous = "v1.1.1"   # Latest release at the time of writing.
-git log --first-parent "$Previous..origin/main"
-git diff --stat "$Previous..origin/main"
+git fetch --no-tags origin main
+$Previous = gh release view --json tagName --jq .tagName
+git fetch --no-tags origin "refs/tags/$Previous"
+$PreviousSource = git rev-parse 'FETCH_HEAD^{commit}^'
+git log --first-parent "$PreviousSource..origin/main"
+git diff --stat "$PreviousSource..origin/main"
 ```
+
+This compares the parent of the previous pinning commit with `main`. Use the previous stable tag
+of the target major instead for a backport. Do not rely on a locally cached `v1`.
 
 ### 2. Validate the source ref locally
 
@@ -296,6 +305,7 @@ The release workflow runs no tests. Validate the exact commit you are about to r
 git switch main
 git pull --ff-only
 git status --short
+$Source = git rev-parse HEAD
 
 Push-Location inner-loop
 uv sync --locked
@@ -318,57 +328,77 @@ The working tree should be clean and both suites green before you continue.
 The workflow checks this as well, but checking first avoids burning a run.
 
 ```powershell
-$Version = "v1.1.2"   # Example; choose from the actual change set.
+$Version = Read-Host 'Enter an unused version (for example v1.8.0)'
 git ls-remote --tags origin "refs/tags/$Version"
 git ls-remote --heads origin "refs/heads/release/$Version"
 ```
 
-Both commands should print nothing.
+Both commands must succeed and print nothing. If either ref exists, stop and check
+[Failure response](#failure-response). Do not reuse the abandoned `v1.6.0` images or branch.
 
 ### 4. Dispatch the Release workflow
 
 ```powershell
 gh workflow run release.yaml `
   --repo equinor/ai-platform-actions `
-  --field version=$Version `
-  --field source-ref=main `
-  --field update-major-tag=true
+  --ref main `
+  --raw-field "version=$Version" `
+  --raw-field "source-ref=$Source" `
+  --raw-field update-major-tag=true
 ```
 
-Use `--field update-major-tag=false` when the release must not become the head of its major line, for example a backport onto an older line. Prerelease versions skip the major tag automatically.
+Always select **main** in the workflow branch selector, even if releasing an earlier merged commit.
+Use `--raw-field update-major-tag=false` when the release must not become the head of its major line.
+Prereleases skip all aliases automatically.
 
-### 5. Watch the run
+### 5. Publish as a team member, then approve
 
 ```powershell
-gh run list `
-  --repo equinor/ai-platform-actions `
-  --workflow release.yaml `
-  --limit 5
-
-gh run watch <run-id> `
-  --repo equinor/ai-platform-actions `
-  --exit-status
+gh run list --workflow release.yaml --limit 5
+$RunId = Read-Host 'Enter the run ID for this version'
+gh run view $RunId --web
 ```
 
-The job summary records the release, the release commit, the release branch, and both image digests. Keep it: that summary is the only place the two digests appear together.
+Wait for **prepare** to succeed. **Waiting for approval is expected. Do not approve yet.**
+In the run summary, compare the version and source SHA with `$Version` and `$Source`.
+Check the pinned commit, digests and intended aliases. From a trusted, current `main` checkout,
+run the command shown in that summary as a member of `ai-platform-admins`:
+
+```powershell
+pwsh -File .github\scripts\publish-release.ps1 -RunId $RunId -Version $Version
+if ($LASTEXITCODE -ne 0) { throw 'Publication did not finish. Do not approve.' }
+```
+
+The helper uses your signed-in `gh` account, not `github-actions[bot]`. It downloads only the
+release record; it does not execute code from the artifact. After it confirms publication,
+choose **Review deployments > release-promotion > Approve and deploy** on the **same run**.
+
+```powershell
+gh run watch $RunId --exit-status
+```
 
 ### 6. Verify the published result
 
 ```powershell
-git fetch origin --tags
-git show "${Version}:inner-loop/action.yaml" | Select-String "image:"
-git show "${Version}:outer-loop/action.yaml" | Select-String "image:"
-git rev-parse "v1^{commit}" "${Version}^{commit}"
-
-docker buildx imagetools inspect "ghcr.io/equinor/ai-platform-actions/inner-loop:$Version"
-docker buildx imagetools inspect "ghcr.io/equinor/ai-platform-actions/outer-loop:$Version"
+$Major = $Version.Split('.')[0]
+gh release view $Version
+git ls-remote origin "refs/heads/release/$Version" "refs/tags/$Version^{}" "refs/tags/$Major^{}"
+git fetch --no-tags origin "refs/tags/$Version"
+foreach ($Loop in 'inner-loop','outer-loop') {
+  git show "FETCH_HEAD:${Loop}/action.yaml" | Select-String 'image:'
+  docker buildx imagetools inspect "ghcr.io/equinor/ai-platform-actions/${Loop}:$Version" |
+    Select-String '^Digest:'
+}
 ```
 
-Both action definitions should show a `docker://...@sha256:` reference. For a stable release, `v1` and the exact tag should resolve to the same commit.
+Compare each action pin with its top-level image digest. The branch and peeled exact tag (`^{}`)
+must match. Compare the peeled major only when promoted. Check the summary for the corresponding
+image aliases. Annotated tag object IDs themselves differ even when they point to the same commit.
 
 ### 7. Replace the generated release notes
 
-The workflow publishes `--generate-notes` output. Replace it with a user-facing summary covering user-visible changes, breaking changes, migration steps, and the validation performed in step 2.
+The helper publishes `--generate-notes` output starting from the preceding stable version. Review it
+and add user-visible changes, breaking changes, migration steps and the validation performed in step 2.
 
 ```powershell
 gh release edit $Version --repo equinor/ai-platform-actions --notes-file release-notes.md
@@ -382,16 +412,17 @@ Run a real workflow against `equinor/ai-platform-actions/inner-loop@$Version` an
 
 | Reference | Moves when | Recommended use |
 | --- | --- | --- |
-| `v1.2.3` Git tag | Created once by the workflow on the `release/v1.2.3` commit. The workflow refuses to reuse it. | Preferred source pin. `uses: equinor/ai-platform-actions/inner-loop@v1.2.3` loads a digest-pinned image. |
-| `v1` Git tag | Force-moved by the workflow on every stable `v1.x.y` release, unless `update-major-tag=false`. Prereleases never move it. | Rolling major source channel. It is now maintained automatically. |
+| `v1.2.3` Git tag | Created once by the helper on the `release/v1.2.3` commit. The no-exception ruleset prevents updates and deletion. | Preferred source pin. `uses: equinor/ai-platform-actions/inner-loop@v1.2.3` loads a digest-pinned image. |
+| `v1` Git tag | Moved by the maintainer after publishing an eligible stable release. | Rolling major source channel. |
 | `release/v1.2.3` branch | Created once, never updated, never merged into `main`. | Audit trail for exactly what a release contained. Do not branch feature work from it. |
 | `main` source ref | Every merge or push. `runs.image` is `Dockerfile` here. | Development only. Every consuming job rebuilds the image. |
-| `v1.2.3` image tag | Pushed once by the workflow. | Direct GHCR consumers; a digest is still stronger. |
-| `v1` image tag | Overwritten on every stable release with major `v1`. Prereleases never move it. | Rolling major compatibility channel. |
-| `latest` image tag | Overwritten on every stable release. Prereleases never move it. | Development only; avoid for controlled production rollouts. |
+| `v1.2.3` image tag | The promotion job rejects conflicting digests. Git rules do not protect GHCR tags. | Direct GHCR consumers should pin a digest. |
+| `v1` image tag | Promoted after the matching Git major and both exact images are verified. | Rolling major compatibility channel. |
+| `latest` image tag | Promoted only for the newest eligible stable release across all majors. | Development only; avoid for controlled production rollouts. |
 
 > **Git tags and image tags move at different times**
-> The `v1` image tag is written during the build step; the `v1` Git tag is written in the last step. If a run fails in between, the image channel has moved and the source channel has not. Check both after any failed run.
+> The Git major moves before approval. Its action definitions already point to available digests.
+> Direct image aliases catch up after approval. Verify both systems if promotion is interrupted.
 
 ### Recommended consumer pins
 
@@ -414,16 +445,24 @@ Run a real workflow against `equinor/ai-platform-actions/inner-loop@$Version` an
 
 ### The release run failed
 
-Recovery depends entirely on how far the job got, because images are pushed before anything is tagged. Read the step list in the failed run before acting.
+Inspect the run, remote Git refs, GitHub release and GHCR digests before acting. A failed job
+does **not** roll back earlier steps. Keep the same run ID, version and source for a retry.
 
 | Failed at | What already exists | Recovery |
 | --- | --- | --- |
-| Validate inputs, or verify refs are free | Nothing. | Fix the version string, or choose an unused version, and redispatch. |
-| Build and push inner-loop | Nothing. | Fix the source, merge it, redispatch the same version. |
-| Build and push outer-loop | inner-loop images are published. For a stable version, `latest` and `v<major>` already point at them. | The floating image channels now serve an unreleased inner-loop build. Fix the source and redispatch the same version so both loops are overwritten together, or cut a corrective release promptly. |
-| Pin, commit, tag, or push | Both images are published under every applicable tag. No branch, tag, or release. | The refs are still free, so the same version can be redispatched and will overwrite the images. |
-| Publish GitHub release | Tag and `release/<version>` branch exist. Both images published. No release. | The same version can no longer be redispatched. Create the release by hand against the existing ref: `gh release create <version> --target release/<version> --generate-notes`. Delete the tag and branch and redispatch only if nothing consumes them yet. |
-| Move major tag | The release is complete. Only the `v<major>` Git tag is stale. | Move it manually: `git tag -f v1 <version>; git push -f origin refs/tags/v1`. |
+| Invalid version or source | No new publication. | Correct the inputs. If the version is taken, locate the existing run rather than re-cutting the version. |
+| Build or pin | Candidate images may exist. | Re-run the failed job for transient errors. No rolling tags should have moved. |
+| Branch pushed but record upload failed | Pinned branch and candidates. | Re-run the failed job in the **same run**. It verifies the matching preparation and skips builds. |
+| Helper: `GH013` creating the tag | The branch and images can exist even though the tag was rejected. | Verify `gh api user --jq .login`, team membership and the creation rule. Run the helper as the authorized user, not in Actions. |
+| Helper: exact tag exists, release missing | The exact tag is permanent. | Re-run the helper. It checks the existing tag's commit before publishing. |
+| Helper: major not moved | Release published, rolling Git tag stale. | Verify major rule coverage and check for a newer release. Re-run the helper only for the intended target. Never override a stale lease. |
+| Approved too early | Promotion stops before writing image tags. | Complete the helper, then **Re-run failed jobs** and approve again. |
+| Image copy interrupted | Some image tags may already match. | **Re-run failed jobs** and approve. Matching tags are skipped. If an exact digest conflicts, stop and investigate. |
+
+If the record is missing, the run was cancelled, or the branch belongs to another run, stop and
+reconcile the release with an administrator. A legacy **Create release branch and tag** failure
+is not a preparation from the new workflow. Do not re-run that workflow or assume the branch is free.
+Check for both exact and rolling GHCR tags; the old job pushed them before Git publication.
 
 > ❌ **Do not delete a published exact tag in order to retry**
 > Consumers may already resolve it, and the image under that version tag has already been pushed. Fix forward with a new patch version.
@@ -441,29 +480,28 @@ These are repository findings, not prerequisites for understanding the current f
 
 | Priority | Gap | Recommended change |
 | --- | --- | --- |
-| P0 | The release workflow runs no tests. It builds and publishes whatever `source-ref` points at. | Add a test job for the inner and outer suites that gates the build steps, or require a green required check on the source ref. |
-| P0 | Images are pushed before the release is tagged, so a late failure moves `latest` and `v<major>` with no matching release. | Build both loops first, then push or promote the floating tags only after tagging succeeds. |
+| P0 | The release workflow checks ancestry but does not run the action suites. | Gate builds on both test suites or require a green check on the source ref. |
+| P0 | A release spans Git, GitHub and GHCR. | Monitor waiting deployments and verify every final digest before announcing a release. |
 | P0 | No pull-request workflow. `release.yaml` is the only workflow in the repository. | Add a PR workflow for inner tests, outer tests, and both Docker builds, and make it required. |
-| P0 | No branch protection or ruleset on `main` *(observed 2026-07-23, not re-verified)*. | Require PRs, one approval, CodeQL, and the new test/build check; block force pushes and deletion. |
-| P1 | No `concurrency` group. Two dispatches can interleave and race on the floating GHCR tags. | Add a `concurrency` group so releases serialize. |
-| P1 | `source-ref` is trusted without any relationship to `main`. A release can be cut from an unmerged branch. | Reject refs not reachable from `main`, or record the deviation in the release notes. |
-| P1 | Release commits exist only on `release/*` and never return to `main`. | Intended, but undocumented in the repository itself. Decide a retention policy for accumulating release branches. |
-| P1 | The tracked outer lock file is ignored by the Docker build. | Copy `outer-loop/uv.lock` into the image context and build with `uv sync --locked`, matching inner-loop. |
-| P2 | Package metadata in both `pyproject.toml` files is frozen at `0.1.0`. | Either synchronize it during the release, or state explicitly that the Git tag is the only version of record. |
-| P2 | Release workflow publishes no SBOM, provenance, signature, or explicit platform list. | Add attestations and declare supported architectures as supply-chain requirements mature. |
-| P2 | README describes an inactive GitFlow and protections that do not exist. | Replace it with the mainline plus dispatched-release policy described here. |
+| P1 | Release commits and candidate tags accumulate. | Define a retention policy. Never remove a digest referenced by a published action. |
+| P2 | Python package versions do not track releases. | Use the Git tag as the version of record for GitHub Actions. |
 
 ## Evidence and scope
 
-Workflow, script, action, Dockerfile, and tag facts were read from the local repository on 2026-07-30 on branch `ol-eval-gate-and-comp`. GitHub-side settings were last checked on 2026-07-23 and are marked as such in [Verified current state](#verified-current-state). GitHub settings change independently of this file, so re-check them when changing policy.
+GitHub settings change independently of this file. Re-check the active rulesets, environment
+and GHCR permissions when changing release policy. Run the release tests with:
+
+```powershell
+python -m unittest discover -s .github\scripts -p test_release.py -v
+```
 
 - [Release workflow](../.github/workflows/release.yaml): dispatch inputs, permissions, validation, build order, pinning, tagging, and release publication.
 - [Digest pinning script](../.github/scripts/pin_action_image.py): the reference format and the `Dockerfile`-only precondition.
 - [Inner-loop action metadata](../inner-loop/action.yaml) and [outer-loop action metadata](../outer-loop/action.yaml): `runs.image` on `main`.
-- [Inner-loop Dockerfile](../inner-loop/Dockerfile) and [outer-loop Dockerfile](../outer-loop/Dockerfile): lock-file handling difference.
-- [repository-version-consistency.md](../repository-version-consistency.md): the versioning and pinning intent this workflow implements.
+- [Inner-loop Dockerfile](../inner-loop/Dockerfile) and [outer-loop Dockerfile](../outer-loop/Dockerfile): image builds.
+- [Ruleset layering](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets#about-rule-layering) and [deployment approvals](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments).
 - [CONTRIBUTING.md](../CONTRIBUTING.md): SemVer intent and general PR contribution guidance.
-- [README.md](../README.md): documented GitFlow strategy, which no longer matches actual practice.
+- [README.md](../README.md#branching-strategy): mainline branching and release strategy.
 - [GitHub Releases](https://github.com/equinor/ai-platform-actions/releases): release tags, dates, and notes.
 - [Release workflow runs](https://github.com/equinor/ai-platform-actions/actions/workflows/release.yaml): dispatch history and job summaries.
 

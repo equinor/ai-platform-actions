@@ -743,54 +743,10 @@ Filter matrix results to deploy only certain asset types:
 
 ### Branching Strategy
 
-To maintain a clean and organized codebase, we follow a specific branching strategy. Below are the details of our branching rules:
-
-#### 1. Main Branch
-- **Branch Name:** `main`
-- **Purpose:** This is the stable branch containing the latest production-ready code. All releases are tagged from this branch.
-- **Protection Rules:**
-  - Pull request reviews are required before merging.
-  - Status checks (e.g., CI/CD tests) must pass before merging.
-  - Direct pushes to this branch are restricted to admins only.
-
-#### 2. Development Branch
-- **Branch Name:** `develop`
-- **Purpose:** This branch serves as an integration branch for features. All completed features are merged here before being promoted to `main`.
-- **Protection Rules:**
-  - Pull request reviews are required before merging.
-  - CI/CD checks must pass to ensure stability.
-
-#### 3. Feature Branches
-- **Branch Naming Convention:** `feature/<feature-name>`
-- **Purpose:** Each new feature or enhancement should be developed in its own branch off of `develop`.
-- **Lifecycle:**
-  - Create a new feature branch from `develop`.
-  - Work on the feature and commit changes.
-  - Once completed, create a pull request to merge back into `develop`.
-
-#### 4. Bugfix Branches
-- **Branch Naming Convention:** `bugfix/<bug-description>`
-- **Purpose:** Similar to feature branches, but specifically for bug fixes.
-- **Lifecycle:**
-  - Create a new bugfix branch from `develop`.
-  - Work on the bug fix and commit changes.
-  - Once completed, create a pull request to merge back into `develop`.
-
-#### 5. Release Branches
-- **Branch Naming Convention:** `release/<version-number>`
-- **Purpose:** When preparing for a new release, create a release branch from `develop`. This branch is for finalizing the release (e.g., documentation, versioning).
-- **Lifecycle:**
-  - Create a new release branch from `develop`.
-  - Make any final changes or fixes.
-  - Merge back into `main` and `develop` after the release is complete.
-
-#### 6. Hotfix Branches
-- **Branch Naming Convention:** `hotfix/<issue-description>`
-- **Purpose:** For urgent fixes that need to be applied to the production code immediately.
-- **Lifecycle:**
-  - Create a hotfix branch from `main`.
-  - Implement the fix and commit changes.
-  - Merge back into both `main` and `develop` to ensure the fix is included in future releases.
+Branch from `main`, validate the change, and open a pull request back to `main`.
+Merging does not publish a release. Follow the [release runbook](docs/build-and-releaseguidance.md#release-runbook):
+dispatch **Release**, have an AI-Platform Admin run the command in the job summary, then approve image promotion.
+The workflow prepares `release/<version>` with digest-pinned images. Never merge that branch back into `main`.
 
 ### Additional Guidelines
 

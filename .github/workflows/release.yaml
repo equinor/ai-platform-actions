@@ -1,187 +1,136 @@
 name: Release
+run-name: Release ${{ inputs.version }} from ${{ inputs.source-ref }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version tag, for example v1.1.2"
+        description: "New release tag, for example v1.8.0 or v1.8.0-rc1"
         required: true
         type: string
       source-ref:
-        description: "Branch or commit to release from"
+        description: "main, a merged branch or a full commit SHA from main"
         required: true
         default: main
         type: string
       update-major-tag:
-        description: "Move the major tag (for example v1) to this release"
-        required: false
+        description: "Promote eligible Git and GHCR aliases (never for prereleases)"
         default: true
         type: boolean
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   IMAGE_NAMESPACE: ghcr.io/equinor/ai-platform-actions
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ inputs.version }}
+      SOURCE_REF: ${{ inputs.source-ref }}
+      UPDATE_MAJOR: ${{ inputs.update-major-tag }}
     steps:
-      - name: Summarize release
-        env:
-          VERSION: ${{ inputs.version }}
-          SOURCE_REF: ${{ inputs.source-ref }}
+      - name: Require a dispatch from main
         run: |
-          echo "Version        : $VERSION"
-          echo "Source ref     : $SOURCE_REF"
-          echo "Release branch : release/$VERSION"
-          echo "Images         : $IMAGE_NAMESPACE/inner-loop, $IMAGE_NAMESPACE/outer-loop"
-          echo "Order          : build images, pin action.yaml to digests, tag the pinned commit"
-
-      - name: Validate release inputs
-        id: version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "❌ Version must look like v1.1.2 or v1.1.2-rc1, got '$VERSION'"
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Run Release from main. Use source-ref to select a merged commit."
             exit 1
           fi
+          echo "Prepare $VERSION from $SOURCE_REF; wait for an AI-Platform Admin to publish Git tags before approval."
 
-          MAJOR="${VERSION%%.*}"
-          if [[ "$VERSION" == *-* ]]; then PRERELEASE=true; else PRERELEASE=false; fi
-
-          {
-            echo "major=$MAJOR"
-            echo "prerelease=$PRERELEASE"
-          } >> "$GITHUB_OUTPUT"
-
-          for ACTION in inner-loop outer-loop; do
-            {
-              echo "${ACTION}-tags<<TAGS"
-              echo "$IMAGE_NAMESPACE/$ACTION:$VERSION"
-              if [[ "$PRERELEASE" == "false" ]]; then
-                echo "$IMAGE_NAMESPACE/$ACTION:$MAJOR"
-                echo "$IMAGE_NAMESPACE/$ACTION:latest"
-              fi
-              echo "TAGS"
-            } >> "$GITHUB_OUTPUT"
-          done
-
-          echo "✅ Version accepted (major $MAJOR, prerelease $PRERELEASE)"
-
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source-ref }}
           fetch-depth: 0
 
-      - name: Verify release refs are free
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "❌ Tag $VERSION already exists and release tags are immutable"
-            exit 1
-          fi
-          if git ls-remote --exit-code --heads origin "refs/heads/release/$VERSION" >/dev/null 2>&1; then
-            echo "❌ Branch release/$VERSION already exists"
-            exit 1
-          fi
-          echo "✅ Tag $VERSION and branch release/$VERSION are available"
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push inner-loop image
-        id: inner-loop-image
+      - name: Validate source and check for an existing preparation
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release.py plan
+
+      - name: Build inner-loop candidate
+        if: steps.plan.outputs.build == 'true'
+        id: inner
         uses: docker/build-push-action@v6
         with:
-          context: inner-loop
+          context: source/inner-loop
           push: true
-          tags: ${{ steps.version.outputs.inner-loop-tags }}
+          tags: ${{ env.IMAGE_NAMESPACE }}/inner-loop:${{ steps.plan.outputs.candidate }}
 
-      - name: Build and push outer-loop image
-        id: outer-loop-image
+      - name: Build outer-loop candidate
+        if: steps.plan.outputs.build == 'true'
+        id: outer
         uses: docker/build-push-action@v6
         with:
-          context: outer-loop
+          context: source/outer-loop
           push: true
-          tags: ${{ steps.version.outputs.outer-loop-tags }}
+          tags: ${{ env.IMAGE_NAMESPACE }}/outer-loop:${{ steps.plan.outputs.candidate }}
 
-      - name: Pin action definitions to released digests
+      - name: Verify image digests and prepare the pinned branch only
         env:
-          INNER_DIGEST: ${{ steps.inner-loop-image.outputs.digest }}
-          OUTER_DIGEST: ${{ steps.outer-loop-image.outputs.digest }}
-        run: |
-          python .github/scripts/pin_action_image.py \
-            inner-loop/action.yaml "$IMAGE_NAMESPACE/inner-loop@$INNER_DIGEST"
-          python .github/scripts/pin_action_image.py \
-            outer-loop/action.yaml "$IMAGE_NAMESPACE/outer-loop@$OUTER_DIGEST"
+          BUILD: ${{ steps.plan.outputs.build }}
+          SOURCE_SHA: ${{ steps.plan.outputs.source }}
+          INNER_DIGEST: ${{ steps.inner.outputs.digest }}
+          OUTER_DIGEST: ${{ steps.outer.outputs.digest }}
+        run: python .github/scripts/release.py prepare
 
-      - name: Create release branch and tag
-        id: release-commit
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch --create "release/$VERSION"
-          git add inner-loop/action.yaml outer-loop/action.yaml
-          git commit --message "Release $VERSION: pin action images to released digests"
-          git tag --annotate "$VERSION" --message "Release $VERSION"
-          git push origin "release/$VERSION"
-          git push origin "refs/tags/$VERSION"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "✅ Tag $VERSION created on release/$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-record
+          path: release.json
+          if-no-files-found: error
+          overwrite: true
 
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ inputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+      - name: Show the maintainer command
         run: |
-          RELEASE_ARGS=(--title "$VERSION" --target "release/$VERSION" --generate-notes)
-          if [[ "$PRERELEASE" == "true" ]]; then
-            RELEASE_ARGS+=(--prerelease)
-          fi
-          gh release create "$VERSION" "${RELEASE_ARGS[@]}"
-          echo "✅ Release $VERSION published"
-
-      - name: Move major tag
-        if: ${{ inputs.update-major-tag && steps.version.outputs.prerelease == 'false' }}
-        env:
-          VERSION: ${{ inputs.version }}
-          MAJOR: ${{ steps.version.outputs.major }}
-        run: |
-          git tag --force --annotate "$MAJOR" --message "Release $VERSION"
-          git push --force origin "refs/tags/$MAJOR"
-          echo "✅ $MAJOR now points at $VERSION"
-
-      - name: Report release
-        env:
-          VERSION: ${{ inputs.version }}
-          COMMIT_SHA: ${{ steps.release-commit.outputs.sha }}
-          INNER_DIGEST: ${{ steps.inner-loop-image.outputs.digest }}
-          OUTER_DIGEST: ${{ steps.outer-loop-image.outputs.digest }}
-        run: |
-          REPO_URL="${{ github.server_url }}/${{ github.repository }}"
           {
-            echo "### ✅ Released $VERSION"
-            echo ""
-            echo "| Item | Value |"
-            echo "| --- | --- |"
-            echo "| Release | [$VERSION]($REPO_URL/releases/tag/$VERSION) |"
-            echo "| Release commit | [\`${COMMIT_SHA:0:12}\`]($REPO_URL/commit/$COMMIT_SHA) |"
-            echo "| Release branch | [release/$VERSION]($REPO_URL/tree/release/$VERSION) |"
-            echo "| inner-loop image | \`$IMAGE_NAMESPACE/inner-loop@$INNER_DIGEST\` |"
-            echo "| outer-loop image | \`$IMAGE_NAMESPACE/outer-loop@$OUTER_DIGEST\` |"
-            echo ""
-            echo "Consumers of \`equinor/ai-platform-actions/inner-loop@$VERSION\` now pull a pinned image instead of building the Dockerfile."
+            echo '### Prepared, not published'
+            echo 'From an up-to-date main checkout, an AI-Platform Admin must run:'
+            echo '```powershell'
+            echo "pwsh -File .github/scripts/publish-release.ps1 -RunId $GITHUB_RUN_ID -Version $VERSION"
+            echo '```'
+            echo 'Only after it succeeds, approve release-promotion under Review deployments.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Approve only after publish-release.ps1 succeeds
+    needs: prepare
+    environment: release-promotion
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-record
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify team publication and promote images by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release.py promote
